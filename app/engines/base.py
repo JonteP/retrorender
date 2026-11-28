@@ -48,6 +48,7 @@ class Engine:
     """
     name = "base"
     extensions: tuple[str, ...] = ()
+    probe_version = 1               # bump when probe() reports something new (cached results)
     insight = "audio"
     # settings the engine takes for a whole render, e.g.
     # {"key": "fx_send", "label": "Reverb", "min": 0, "max": 1, "step": 0.05, "default": 0.35}
