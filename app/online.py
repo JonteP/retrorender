@@ -192,18 +192,29 @@ def _size_short(s: str) -> str:
 
 
 def parse_vgmrips_systems(page: str) -> list[dict]:
-    """The systems page: [{ref: 'sega/mega-drive', name: 'Mega Drive', packs: 1234}]."""
+    """The systems page: [{ref: 'sega/mega-drive', name: 'Mega Drive', packs: 1234}].
+    Each system is a block with an icon, its name and a count ("12 packs"); the count may
+    sit in a link of its own, so the name is the link text without it."""
     out, seen = [], set()
-    blocks = re.split(r'<div class="system[ "]', page)[1:] or [page]
-    for b in blocks:
-        for m in re.finditer(r'<a [^>]*href="[^"]*/packs/system/([a-z0-9-]+/[a-z0-9-]+)/?"[^>]*>(.*?)</a>', b, re.S):
-            ref, name = m.group(1), _text(m.group(2))
-            if not name or ref in seen:
-                continue
-            seen.add(ref)
-            n = re.search(r'<span class="badge"[^>]*>\s*([0-9]+)', b)
-            out.append({"ref": ref, "name": name, "packs": int(n.group(1)) if n else 0})
-            break
+    count_re = re.compile(r"^\s*[0-9]+\s+packs?\s*$", re.I)
+    for b in re.split(r'<div class="system[ "]', page)[1:]:
+        refs = re.findall(r'href="[^"]*/packs/system/([a-z0-9-]+/[a-z0-9-]+)/?"', b)
+        if not refs or refs[0] in seen:
+            continue
+        ref = refs[0]
+        names = []
+        for m in re.finditer(r'<a [^>]*href="[^"]*/packs/system/[^"]+"[^>]*>(.*?)</a>', b, re.S):
+            own = re.sub(r'<span[^>]*class="[^"]*badge[^"]*"[^>]*>.*?</span>', " ", m.group(1), flags=re.S)
+            t = _text(own)
+            if t and not count_re.match(t):
+                names.append(t)
+        names += [html.unescape(x) for x in re.findall(r'<img [^>]*(?:alt|title)="([^"]+)"', b)]
+        names = [n for n in names if n.strip() and not count_re.match(n)]
+        if not names:
+            continue
+        seen.add(ref)
+        n = re.search(r"([0-9]+)\s+packs?\b", _text(b), re.I)
+        out.append({"ref": ref, "name": names[0].strip(), "packs": int(n.group(1)) if n else 0})
     return out
 
 
@@ -469,7 +480,8 @@ class Online:
         src = self.sources[source]
         row = self._q1("SELECT refreshed FROM remote_systems WHERE source=? AND system=''", (source,))
         hours = getattr(src, "refresh_hours", self.refresh_hours)
-        if src.known and row and row[0] and not force and time.time() - row[0] < hours * 3600:
+        broken = any(re.match(r"^[0-9]+ packs?$", k["name"]) for k in src.known.values())
+        if src.known and not broken and row and row[0] and not force and time.time() - row[0] < hours * 3600:
             return
         self._note(f"reading the {src.label} systems")
         try:
