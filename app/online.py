@@ -848,7 +848,8 @@ class Online:
     def search(self, system: str = "", q: str = "", state: str = "", offset: int = 0,
                limit: int = 100, source: str = "", not_local: bool = False,
                platform: str = "", year: str = "", any_system: bool = False,
-               order: str = "title", playable_only: bool = False) -> tuple[int, list[dict]]:
+               order: str = "title", playable_only: bool = False,
+               field: str = "") -> tuple[int, list[dict]]:
         """Entries of the switched-on sources and systems (any_system: also ones switched
         off since, e.g. downloads made before)."""
         pairs = self.active()
@@ -877,10 +878,11 @@ class Online:
                 where.append("substr(date, 1, 3) = ?"); args.append(year[:3])
             else:
                 where.append("substr(date, 1, 4) = ?"); args.append(year[:4])
+        cols = {"title": ("title", "alt_title"), "artist": ("artist",)}.get(
+            field, ("title", "alt_title", "developer", "publisher", "artist"))
         for word in q.split():
-            where.append("(title LIKE ? OR alt_title LIKE ? OR developer LIKE ? OR publisher LIKE ?"
-                         " OR artist LIKE ?)")
-            args += [f"%{word}%"] * 5
+            where.append("(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")")
+            args += [f"%{word}%"] * len(cols)
         w = " AND ".join(where)
         total = self._q1(f"SELECT count(*) FROM remote WHERE {w}", tuple(args))[0]
         rows = self._qa(f"SELECT {', '.join(self.COLS)} FROM remote WHERE {w}"

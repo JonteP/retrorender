@@ -342,6 +342,7 @@ python3 tests/test_library.py
 python3 tests/test_online.py
 python3 tests/test_vgmrips.py
 python3 tests/test_smspower.py
+python3 tests/test_spc.py
 python3 tests/test_xsf.py
 ```
 

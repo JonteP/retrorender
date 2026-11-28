@@ -313,16 +313,25 @@ class WebUI:
         if q.get("chip"):
             als = [a for a in als if q["chip"] in a.chips]
         term = q.get("q", "").strip().lower()
+        scope = q.get("in", "")         # "" everything, albums, tracks, composers
         songs = []
         if term:
             def hit(text):
                 return term in (text or "").lower()
-            match = [a for a in als if hit(a.name) or hit(a.artist) or hit(a.platform)]
             ids = {a.id for a in als}
-            songs = [s for s in ix.songs.values()
-                     if s.album_id in ids and (hit(s.title) or hit(s.artist))]
-            als = match + [ix.albums[i] for i in dict.fromkeys(s.album_id for s in songs)
-                           if ix.albums[i] not in match]
+            if scope == "albums":
+                als = [a for a in als if hit(a.name)]
+            elif scope == "composers":
+                songs = [s for s in ix.songs.values() if s.album_id in ids and hit(s.artist)]
+                with_song = {s.album_id for s in songs}
+                als = [a for a in als if hit(a.artist) or a.id in with_song]
+            else:
+                match = [] if scope == "tracks" else \
+                    [a for a in als if hit(a.name) or hit(a.artist) or hit(a.platform)]
+                songs = [s for s in ix.songs.values()
+                         if s.album_id in ids and (hit(s.title) or (scope != "tracks" and hit(s.artist)))]
+                als = match + [ix.albums[i] for i in dict.fromkeys(s.album_id for s in songs)
+                               if ix.albums[i] not in match]
         key = {"year": lambda a: (a.year or 9999, a.name.lower()),
                "added": lambda a: a.created,
                "name": lambda a: a.name.lower()}.get(q.get("sort", ""),
@@ -338,8 +347,10 @@ class WebUI:
         als, songs = self._filtered(q)
         items = [(self._sort_key(q, a.name, a.platform, a.year, a.created), "l", a) for a in als]
         o = self.joshw
-        if q.get("online") and o and o.enabled and not q.get("artist") and not q.get("chip"):
-            _, rows = o.search(q=q.get("q", ""), platform=q.get("platform", ""),
+        if q.get("online") and o and o.enabled and not q.get("artist") and not q.get("chip") \
+                and q.get("in", "") != "tracks":          # online entries have no track titles
+            _, rows = o.search(q=q.get("q", ""), field={"albums": "title", "composers": "artist"}
+                               .get(q.get("in", ""), ""), platform=q.get("platform", ""),
                                year=q.get("year", ""), not_local=True, limit=100000,
                                playable_only=True)
             # downloaded, but no album came of it (files no engine here plays): still shown
@@ -381,6 +392,7 @@ class WebUI:
                 "platform": o.platform(r["system"], r["source"]), "year": year,
                 "artists": [{"name": n.strip()} for n in (r.get("artist") or "").split(",") if n.strip()],
                 "developer": r["developer"], "publisher": r["publisher"], "size": r["size"],
+                "file": r["name"],
                 "cover": False, "online": {"id": r["id"], "state": r["state"], "source": r["source"],
                                            "error": r["error"]}}
 
