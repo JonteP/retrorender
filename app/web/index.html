@@ -77,7 +77,8 @@
     padding: 12px; }
   .album .t { margin-top: 8px; font-weight: 600; line-height: 1.25; }
   .album .s { font-size: 12px; color: var(--muted); }
-  .album:hover .cover { border-color: var(--accent); }
+  .album:hover .cover, .cover.editable:hover { border-color: var(--accent); }
+  .cover.editable { cursor: pointer; }
   /* album page */
   .ahead { display: grid; grid-template-columns: 200px 1fr; gap: 24px; margin-bottom: 24px; }
   table { width: 100%; border-collapse: collapse; }
@@ -141,6 +142,7 @@
     border: 1px solid var(--line); cursor: pointer; }
   .player .now { cursor: pointer; }
   .player .ctl button.on { color: var(--accent); border-color: var(--accent); }
+  .ic { width: 16px; height: 16px; vertical-align: -3px; }
   .player .ctl .badge { font-size: 11px; color: var(--muted); margin-left: 2px; }
   .qpanel { position: fixed; right: 0; top: 57px; bottom: 65px; width: min(400px, 100vw); z-index: 7;
     background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column;
@@ -200,8 +202,8 @@
   .cprev { width: 180px; height: 180px; border-radius: 8px; border: 1px solid var(--line);
     background: repeating-conic-gradient(#222 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px; }
   .album.online .cover { position: relative; }
-  .album.online .rcover { position: absolute; inset: 0; background: center/cover no-repeat; }
-  body.covers-whole .album.online .rcover { background-size: contain; }
+  .rcover { position: absolute; inset: 0; background: center/cover no-repeat; }
+  body.covers-whole .rcover { background-size: contain; }
   .album.online .t { color: var(--muted); }
   .cloud { position: absolute; left: 8px; top: 6px; font-size: 18px; color: #fff; text-shadow: 0 1px 4px #000; }
   .badge-cache { color: var(--accent); }
@@ -252,18 +254,18 @@
   <div class="nowcover" id="nowcover" hidden></div>
   <div class="now" id="now" title="Go to the album"><span class="muted">Not playing</span></div>
   <div class="ctl">
-    <button id="pShuffle" title="Shuffle the rest of the queue">🔀</button>
+    <button id="pShuffle" title="Shuffle the rest of the queue"></button>
     <button id="pPrev" title="Previous">⏮</button>
     <button id="pToggle" title="Play / pause (space)">▶</button>
     <button id="pNext" title="Next">⏭</button>
-    <button id="pRepeat" title="Repeat: off">🔁</button>
+    <button id="pRepeat" title="Repeat: off"></button>
     <button id="pQueue" title="Queue">☰<span class="badge" id="qcount"></span></button>
   </div>
   <audio id="audio" preload="none"></audio>
   <div class="prog"><span id="tCur">0:00</span><div class="pbar"><div id="pfill"></div></div><span id="tDur">0:00</span></div>
   <div class="remote" id="remote" hidden>
     <span id="rState"></span>
-    <button id="pStop" title="Stop">⏹</button>
+    <button id="pStop" title="Stop and let go of the device">⏹</button>
   </div>
   <input type="range" id="vol" min="0" max="100" step="1" title="Volume">
   <select id="target" title="Where to play">
@@ -315,6 +317,16 @@ target = store.get("target", "browser");
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body || {}) });
 // rev changes with the cover, so the browser fetches a new one instead of reusing it
+// line icons in the text colour (emoji come with their own coloured background)
+const svgIc = (body) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+  stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+const ICON = {
+  shuffle: svgIc('<path d="M3 6h3.5c2 0 3.2 1 4.4 2.8l2.2 3.4C14.3 14 15.5 15 17.5 15H21"/><path d="M18 12l3 3-3 3"/>'
+    + '<path d="M3 18h3.5c1.5 0 2.5-.6 3.4-1.6"/><path d="M14 7.6c.9-1 1.9-1.6 3.5-1.6H21"/><path d="M18 3l3 3-3 3"/>'),
+  repeat: svgIc('<path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M17 3l3 3-3 3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/><path d="M7 21l-3-3 3-3"/>'),
+  repeat1: svgIc('<path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M17 3l3 3-3 3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/><path d="M7 21l-3-3 3-3"/>'
+    + '<path d="M11 10.5l1.5-1v5" stroke-width="1.8"/>'),
+};
 const coverUrl = (albumId, rev = "") => `/api/cover/${albumId}${rev ? "?v=" + rev : ""}`;
 const isRemote = () => target !== "browser";
 
@@ -341,6 +353,7 @@ function setNow(t, extra = "") {
   c.hidden = !(t && t.cover);
   if (t && t.cover) c.style.backgroundImage = `url('${coverUrl(t.album_id, t.cover_rev)}')`;
   document.querySelectorAll("[data-id]").forEach((r) => r.classList.toggle("playing", r.dataset.id === playingId));
+  syncTrackButtons();
   if ("mediaSession" in navigator && t) {
     try {
       navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album,
@@ -352,7 +365,8 @@ function setNow(t, extra = "") {
 function showControls() {
   $("#pShuffle").classList.toggle("on", shuffled);
   $("#pRepeat").classList.toggle("on", repeat !== "off");
-  $("#pRepeat").textContent = repeat === "one" ? "🔂" : "🔁";
+  $("#pRepeat").innerHTML = repeat === "one" ? ICON.repeat1 : ICON.repeat;
+  $("#pShuffle").innerHTML = ICON.shuffle;
   $("#pRepeat").title = "Repeat: " + { off: "off", all: "the whole queue", one: "this track" }[repeat];
   $("#qcount").textContent = queue.length ? queue.length : "";
   if (!$("#qpanel").hidden) renderQueue();
@@ -461,6 +475,8 @@ $("#audio").addEventListener("ended", () => {
 // a device: the server keeps its queue; we send changes and follow its state
 async function startRemote() {
   try {
+    // the remembered (or low) volume before the first note
+    await post(`outputs/${encodeURIComponent(target)}/volume`, { value: volFor(target) }).catch(() => {});
     await post(`outputs/${encodeURIComponent(target)}/play`, { songs: queue.map((t) => t.id), start: qi, repeat });
     setNow(queue[qi], " · starting…");
     pollRemote();
@@ -499,11 +515,18 @@ $("#pToggle").onclick = () => {
 $("#pShuffle").onclick = toggleShuffle;
 $("#pRepeat").onclick = cycleRepeat;
 $("#pStop").onclick = () => remote("stop");
-// one volume slider: the browser's own, or the device's
-$("#vol").value = Math.round(store.get("volume", 1) * 100);
-$("#audio").volume = store.get("volume", 1);
+// one volume slider: the browser's own, or the device's. Each device remembers its own
+// volume; one we have not played on starts low, so nothing blasts out on the first track.
+const DEVICE_VOLUME = 0.25;
+const volFor = (t) => t === "browser" ? store.get("volume", 1) : store.get("vol:" + t, DEVICE_VOLUME);
+$("#vol").value = Math.round(volFor("browser") * 100);
+$("#audio").volume = volFor("browser");
 $("#vol").oninput = (e) => { if (!isRemote()) { $("#audio").volume = e.target.value / 100; store.set("volume", e.target.value / 100); } };
-$("#vol").onchange = (e) => { if (isRemote()) remote("volume", e.target.value / 100); };
+$("#vol").onchange = (e) => {
+  if (!isRemote()) return;
+  store.set("vol:" + target, e.target.value / 100);
+  remote("volume", e.target.value / 100);
+};
 
 // progress: from the audio element, or estimated between polls of the device
 let rPos = null;               // {pos, at, playing, dur} from the last poll
@@ -512,7 +535,20 @@ function showProgress(cur, dur) {
   $("#tDur").textContent = fmt(dur || 0);
   $("#pfill").style.width = dur ? Math.min(100, (100 * (cur || 0)) / dur) + "%" : "0";
 }
-function showPlaying(on) { $("#pToggle").textContent = on ? "⏸" : "▶"; }
+let isPlaying = false;
+function showPlaying(on) {
+  isPlaying = on;
+  $("#pToggle").textContent = on ? "⏸" : "▶";
+  syncTrackButtons();
+}
+// the play button of the track that is playing becomes its pause button
+function syncTrackButtons() {
+  document.querySelectorAll("tr[data-id] button.play").forEach((b) => {
+    const cur = b.closest("tr").dataset.id === playingId && isPlaying;
+    b.textContent = cur ? "⏸" : "▶";
+    b.title = cur ? "Pause" : "Play";
+  });
+}
 const audioEl = $("#audio");
 audioEl.addEventListener("timeupdate", () => { if (!isRemote()) showProgress(audioEl.currentTime, queue[qi]?.duration || audioEl.duration); });
 audioEl.addEventListener("play", () => { if (!isRemote()) showPlaying(true); });
@@ -730,6 +766,7 @@ async function loadDevices(rediscover = false) {
 }
 function showTarget() {
   $("#remote").hidden = !isRemote();
+  $("#vol").value = Math.round(volFor(target) * 100);
   rPos = null; showProgress(0, 0); showPlaying(isRemote() ? false : !audioEl.paused);
   clearInterval(remotePoll);
   if (isRemote()) { pollRemote(); remotePoll = setInterval(pollRemote, 2500); }
@@ -764,6 +801,8 @@ async function pollRemote() {
   const t = queue.find((x) => x.id === s.song.id) || { id: s.song.id, title: s.song.title, album: s.song.artist, album_id: s.song.album_id };
   if (playingId !== t.id || !$("#qpanel").hidden) setNow(t);
 }
+
+let searchFocus = false;
 
 // --- router ---------------------------------------------------------------------------------
 function parseHash() {
@@ -913,7 +952,7 @@ async function viewLibrary(v, q) {
           <select class="sort" id="scope" title="Also show what the online libraries have (Settings)">
             <option value="local">Local</option><option value="online" ${online ? "selected" : ""}>Local + online</option></select>
           <button class="primary" id="playAll" ${res.local ? "" : "disabled"} title="Plays the local albums">▶ Play all</button>
-          <button id="shuffleAll" ${res.albums.length ? "" : "disabled"}>🔀 Shuffle</button>
+          <button id="shuffleAll" ${res.albums.length ? "" : "disabled"}>${ICON.shuffle} Shuffle</button>
           <button class="more" id="moreAll" title="More" ${res.albums.length ? "" : "disabled"}>⋯</button>
           <select class="sort" id="sort" title="Sort albums">
             ${[["", "Console, title"], ["name", "Title"], ["year", "Year"], ["added", "Recently added"]]
@@ -929,13 +968,19 @@ async function viewLibrary(v, q) {
         <button id="more">Show more (${res.total - res.albums.length} left)</button></div>` : ""}
     </section>
   </div>`;
+  // search as you type; the page is redrawn, so the field gets its focus back
   const s = $("#search");
-  s.onkeydown = (e) => {
-    if (e.key !== "Enter") return;
+  if (searchFocus) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); searchFocus = false; }
+  let typing = null;
+  const go = () => {
     const p = new URLSearchParams(params), val = s.value.trim();
     if (val) p.set("q", val); else p.delete("q");
-    location.hash = "#/library" + (p.toString() ? "?" + p : "");
+    if (val === (q.get("q") || "")) return;
+    searchFocus = document.activeElement === s;
+    location.replace("#/library" + (p.toString() ? "?" + p : ""));
   };
+  s.oninput = () => { clearTimeout(typing); typing = setTimeout(go, 350); };
+  s.onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(typing); go(); } };
   $("#sort").onchange = (e) => (location.hash = link("sort", e.target.value || null));
   const listArtists = () => {
     const f = $("#afilter").value.trim().toLowerCase();
@@ -1057,7 +1102,12 @@ function trackTable(tracks, opts = {}) {
         <button class="more" data-more="${i}" title="More">⋯</button></td></tr>`).join("")}</tbody></table>`;
 }
 function bindTracks(root, tracks) {
-  root.querySelectorAll("[data-play]").forEach((b) => (b.onclick = () => play(tracks[+b.dataset.play], tracks)));
+  root.querySelectorAll("[data-play]").forEach((b) => (b.onclick = () => {
+    const t = tracks[+b.dataset.play];
+    if (t.id === playingId) $("#pToggle").click();          // the playing track: pause / resume
+    else play(t, tracks);
+  }));
+  syncTrackButtons();
   root.querySelectorAll("[data-more]").forEach((b) => (b.onclick = (e) => {
     const t = tracks[+b.dataset.more]; menu(e, trackItems(() => [t], t));
   }));
@@ -1072,7 +1122,7 @@ async function viewOnline(v, rid) {
   v.innerHTML = `
     <div class="ahead">
       <div class="cover" style="position:relative"><div class="ph">${esc(r.platform)}<br><b>${esc(initials(r.title))}</b></div>
-        <div class="rcover" style="position:absolute;inset:0;background:url('/api/online/${rid}/cover') center/cover no-repeat"></div></div>
+        <div class="rcover" style="background-image:url('/api/online/${rid}/cover')"></div></div>
       <div>
         <p class="muted" style="margin:0"><a class="link" href="#/library?platform=${encodeURIComponent(r.platform)}">${esc(r.platform)}</a>${r.year ? ` · ${r.year}` : ""} · ☁ ${esc(r.online.source)}</p>
         <h1 style="font-size:28px">${esc(r.title)}</h1>
@@ -1106,10 +1156,9 @@ async function viewAlbum(v, id) {
   v.innerHTML = `
     <div class="ahead">
       <div>
-        <div class="cover" id="acover" ${a.cover ? `style="background-image:url('${coverUrl(a.id, a.cover_rev)}')"` : ""}>
-          ${a.cover ? "" : `<div class="ph">${esc(a.platform)}<br><b>${esc(initials(a.name))}</b></div>`}</div>
-        ${a.writable ? `<div class="row" style="margin-top:8px">
-          <button id="coverEdit" style="padding:4px 10px;font-size:13px">${a.cover ? "Edit cover…" : "Add cover…"}</button></div>` : ""}
+        <div class="cover${a.writable ? " editable" : ""}" id="acover" ${a.writable ? `title="${a.cover ? "Edit cover…" : "Add cover…"}"` : ""}
+          ${a.cover ? `style="background-image:url('${coverUrl(a.id, a.cover_rev)}')"` : ""}>
+          ${a.cover ? "" : `<div class="ph">${esc(a.platform)}<br><b>${esc(initials(a.name))}</b>${a.writable ? "<br><br>+ Add cover" : ""}</div>`}</div>
       </div>
       <div>
         <p class="muted" style="margin:0"><a class="link" href="#/library?platform=${encodeURIComponent(a.platform)}">${esc(a.platform)}</a>${a.year ? ` · <a class="link" href="#/library?year=${a.year}">${a.year}</a>` : ""}</p>
@@ -1121,12 +1170,11 @@ async function viewAlbum(v, id) {
           <span class="chip">${a.songs} tracks · ${fmt(a.duration)}</span></div>
         <div class="row" style="margin-top:16px">
           <button class="primary" id="aPlay">▶ Play</button>
-          <button id="aShuffle">🔀 Shuffle</button>
+          <button id="aShuffle">${ICON.shuffle} Shuffle</button>
           <button id="aQueue">Add to queue</button>
           <button class="more" id="aMore" title="More">⋯</button>
           ${a.online && a.online.state === "temporary" ? `<button id="aKeep" title="Downloaded to listen; it is removed when the cache is full">⤓ Add to library</button>` : ""}
         </div>
-        <p class="mono muted">${esc(a.game_key)}</p>
       </div>
     </div>
     <section class="card"><h2>Tracks</h2>${trackTable(a.tracks, { albumArtist, discs: a.discs })}</section>`;
@@ -1144,7 +1192,7 @@ async function viewAlbum(v, id) {
       if (!confirm(`Remove “${a.name}” from the library? It stays in the online library and can be downloaded again.`)) return;
       try { await post(`online/${a.online.id}/remove`); toast("Removed"); location.hash = "#/library"; } catch (e) { toast(e.message, true); }
     }]] : [])]);
-  if ($("#coverEdit")) $("#coverEdit").onclick = () => editCover(a);
+  if (a.writable) $("#acover").onclick = () => editCover(a);
   if ($("#aKeep")) $("#aKeep").onclick = async () => {
     try { await post(`online/${a.online.id}/pin`); toast("Added to the library"); route(); } catch (e) { toast(e.message, true); }
   };
@@ -1661,7 +1709,7 @@ async function viewPlaylist(v, id) {
           ${p.missing ? `<span class="chip warn" title="Files that are no longer in the library. They stay in the playlist file.">${p.missing} missing</span>` : ""}</div>
         <div class="row" style="margin-top:16px">
           <button class="primary" id="pPlay" ${t.length ? "" : "disabled"}>▶ Play</button>
-          <button id="pShuf" ${t.length ? "" : "disabled"}>🔀 Shuffle</button>
+          <button id="pShuf" ${t.length ? "" : "disabled"}>${ICON.shuffle} Shuffle</button>
           <button id="pQ" ${t.length ? "" : "disabled"}>Add to queue</button>
           <span style="flex:1"></span>
           <button id="pRename" ${p.writable ? "" : "disabled"}>Rename…</button>
@@ -1742,6 +1790,7 @@ refreshVersion();
 setInterval(() => { if (!document.hidden) refreshVersion(); }, 60000);
 api("settings").then((s) => document.body.classList.toggle("covers-whole", s.covers.shape === "original")).catch(() => {});
 restoreQueue();
+showControls();
 route();
 loadDevices();
 </script>

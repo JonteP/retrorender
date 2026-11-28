@@ -178,7 +178,7 @@ class CastDevice:
                 self.session_id = s.get("mediaSessionId", self.session_id)
                 self.status = {"state": s.get("playerState", "IDLE"),
                                "idle_reason": s.get("idleReason"),
-                               "position": s.get("currentTime")}
+                               "position": s.get("currentTime"), "at": time.time()}
                 if self.on_status:
                     self.on_status(self.status)
         rid = p.get("requestId")

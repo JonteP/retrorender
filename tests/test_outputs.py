@@ -145,4 +145,19 @@ wait_for(lambda: len(d.loads) == 5 and d.loads[-1] == "http://nas/s2", "repeat o
 ses.repeat = "off"
 time.sleep(2.2); d.finish()
 wait_for(lambda: ses.stopped, "stops at the end without repeat")
+# the session's own clock: runs while PLAYING, holds while paused, and takes a Chromecast's
+# fresh report (position at the moment it was sent) as the truth
+c = Session.__new__(Session)
+c.played, c.run_since, c.status_at = 0.0, None, None
+c._tick({"state": "PLAYING"})
+time.sleep(0.3)
+assert 0.25 < c.position() < 0.6, c.position()
+c._tick({"state": "PAUSED"})
+held = c.position()
+time.sleep(0.2)
+assert c.position() == held
+c._tick({"state": "PLAYING", "position": 10.0, "at": time.time() - 1.0})
+assert 10.9 < c.position() < 11.3, c.position()
+c._tick({"state": "PLAYING", "position": 10.0, "at": c.status_at})   # the same old report
+assert c.position() > 10.9
 print("ok")

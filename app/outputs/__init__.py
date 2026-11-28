@@ -74,6 +74,7 @@ class Session:
         log.info("%s: playing %s (%s)", self.dev.name, s.title, fmt)
         self.seen_playing = False
         self.started_at = time.time()
+        self.played, self.run_since, self.status_at = 0.0, None, None
         self.dev.status = {"state": "IDLE"}
         self.url = url
         self.dev.load(url, mime, meta, s.duration or None)
@@ -116,6 +117,7 @@ class Session:
             if uri and not _same_url(uri, self.url):
                 continue                    # still the previous track
             state = st.get("state")
+            self._tick(st)
             if state in ("PLAYING", "BUFFERING", "PAUSED"):
                 self.seen_playing = True
                 self.error = ""
@@ -136,6 +138,29 @@ class Session:
                     self.stopped = True
                     return False
         return False
+
+    def _tick(self, st: dict):
+        """Our own clock for the current track. Devices are poor at telling the position:
+        a Chromecast only reports it when the state changes, and many DLNA renderers
+        report 0 or a few seconds for a stream with no known length."""
+        now = time.time()
+        at = st.get("at")
+        if at and at != self.status_at and st.get("position") is not None:
+            # a fresh report from a Chromecast: exact at the moment it was sent
+            self.status_at = at
+            self.played = float(st["position"])
+            self.run_since = at if st.get("state") == "PLAYING" else None
+            return
+        if st.get("state") == "PLAYING":
+            if self.run_since is None:
+                self.run_since = now
+        elif self.run_since is not None:
+            self.played += now - self.run_since
+            self.run_since = None
+
+    def position(self) -> float:
+        run = getattr(self, "run_since", None)
+        return getattr(self, "played", 0.0) + (time.time() - run if run else 0.0)
 
     def _advance(self, step: int) -> bool:
         nxt = self.index + step
@@ -192,7 +217,7 @@ class Session:
         return {"index": self.index, "count": len(self.songs), "stopped": self.stopped,
                 "repeat": self.repeat, "songs": [x.id for x in self.songs],
                 "error": self.error, "state": "STOPPED" if self.stopped else st.get("state"),
-                "position": st.get("position"),
+                "position": round(self.position(), 2),
                 "song": {"id": s.id, "title": s.title, "artist": s.artist,
                          "album_id": s.album_id, "duration": s.duration} if s else None}
 
