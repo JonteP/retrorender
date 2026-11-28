@@ -68,6 +68,12 @@ odd = parse_vgmrips_systems(
     f'<div class="system"><a href="{B}/packs/system/sega/pico"><img src="x.png" alt="Pico"></a>'
     f'<a href="{B}/packs/system/sega/pico">1 pack</a></div>')
 assert [(x["name"], x["packs"]) for x in odd] == [("PC-9801", 12), ("Pico", 1)], odd
+from online import VgmripsSource  # noqa: E402
+names = [{"ref": "konami/arcade", "name": "Arcade"}, {"ref": "snk/arcade", "name": "Arcade"},
+         {"ref": "atari/400", "name": "400"}, {"ref": "sega/genesis", "name": "Genesis"}]
+VgmripsSource.display_names(names)
+assert [x["name"] for x in names] == ["Arcade (Konami)", "Arcade (SNK)", "400 (Atari)", "Genesis (Sega)"], names
+assert names[2]["platform"] == "Atari 400"
 assert [(x["ref"], x["name"], x["packs"]) for x in systems] == \
     [("sega/mega-drive", "Mega Drive", 2), ("sega/genesis", "Genesis", 2), ("capcom/cp-system", "CP System", 1)], systems
 packs, total = parse_vgmrips_packs(SITE[f"{B}/packs/system/sega/genesis?p=0"])
@@ -107,7 +113,8 @@ o.refresh_all()
 assert o.jobs.get()[:2] == ("known", "vgmrips")
 o._refresh_known("vgmrips", False)
 known = o.describe_sources()["vgmrips"]["known"]
-assert known == {"capcom-cp-system": "CP System", "sega-genesis": "Genesis", "sega-mega-drive": "Mega Drive"}, known
+assert known == {"capcom-cp-system": "CP System (Capcom)", "sega-genesis": "Genesis (Sega)",
+                 "sega-mega-drive": "Mega Drive (Sega)"}, known
 assert o.platform("sega-genesis", "vgmrips") == "Sega Mega Drive"
 
 settings.update("online", {"sources": {"vgmrips": {"enabled": True,

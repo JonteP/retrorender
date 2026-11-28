@@ -287,10 +287,26 @@ class VgmripsSource:
     def platforms(self) -> dict:
         return {s: k["name"] for s, k in sorted(self.known.items(), key=lambda x: x[1]["name"].lower())}
 
+    @staticmethod
+    def maker(ref: str) -> str:
+        """'capcom/cp-system' -> 'Capcom', 'snk/neo-geo' -> 'SNK'."""
+        m = ref.split("/")[0].replace("-", " ")
+        return m.upper() if len(m) <= 3 else m.title()
+
+    @classmethod
+    def display_names(cls, systems: list[dict]) -> None:
+        """Every name gets its maker: the site calls many boards just "Arcade" and Atari's
+        computers "400"/"800" ("Arcade (Konami)", "400 (Atari)")."""
+        for x in systems:
+            if re.fullmatch(r"[0-9 +-]+", x["name"]):
+                x["platform"] = f"{cls.maker(x['ref'])} {x['name']}"       # "Atari 400"
+            x["name"] = f"{x['name']} ({cls.maker(x['ref'])})"
+
     def list_systems(self, get) -> list[dict]:
         out = []
         for x in parse_vgmrips_systems(get(self.base + "/packs/systems/")):
             out.append({**x, "system": self.key(x["ref"]), "platform": self.platform_for(x["name"])})
+        self.display_names(out)
         return out
 
     def list_system(self, system: str, get) -> list[dict]:
@@ -480,7 +496,9 @@ class Online:
         src = self.sources[source]
         row = self._q1("SELECT refreshed FROM remote_systems WHERE source=? AND system=''", (source,))
         hours = getattr(src, "refresh_hours", self.refresh_hours)
-        broken = any(re.match(r"^[0-9]+ packs?$", k["name"]) for k in src.known.values())
+        names = [k["name"] for k in src.known.values()]
+        # lists stored by 0.19.0/0.19.1: counts for names, or names without their maker
+        broken = any(re.match(r"^[0-9]+ packs?$", n) or not n.endswith(")") for n in names)
         if src.known and not broken and row and row[0] and not force and time.time() - row[0] < hours * 3600:
             return
         self._note(f"reading the {src.label} systems")
@@ -500,7 +518,9 @@ class Online:
                 # keep a platform learnt from the packs (arcade boards) over the name's
                 self.cat.db.execute(
                     "INSERT INTO remote_known VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, system)"
-                    " DO UPDATE SET ref=excluded.ref, name=excluded.name, packs=excluded.packs",
+                    " DO UPDATE SET ref=excluded.ref, name=excluded.name, packs=excluded.packs,"
+                    " platform=CASE WHEN remote_known.platform='Arcade' THEN 'Arcade'"
+                    " ELSE excluded.platform END",
                     (source, x["system"], x["ref"], x["name"], x["platform"], x["packs"]))
             self.cat.db.execute("INSERT OR REPLACE INTO remote_systems VALUES (?, '', ?, ?, NULL)",
                                 (source, time.time(), len(systems)))
