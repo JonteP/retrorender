@@ -295,17 +295,12 @@ class VgmripsSource:
 
     @classmethod
     def display_names(cls, systems: list[dict]) -> None:
-        """The site calls many boards just "Arcade" and Atari's computers "400"/"800": a name
-        that is not unique, or only digits, gets its maker ("Arcade (Konami)")."""
-        seen: dict[str, int] = {}
-        for x in systems:
-            seen[x["name"].lower()] = seen.get(x["name"].lower(), 0) + 1
+        """Every name gets its maker: the site calls many boards just "Arcade" and Atari's
+        computers "400"/"800" ("Arcade (Konami)", "400 (Atari)")."""
         for x in systems:
             if re.fullmatch(r"[0-9 +-]+", x["name"]):
                 x["platform"] = f"{cls.maker(x['ref'])} {x['name']}"       # "Atari 400"
-                x["name"] = f"{x['name']} ({cls.maker(x['ref'])})"
-            elif seen[x["name"].lower()] > 1:
-                x["name"] = f"{x['name']} ({cls.maker(x['ref'])})"
+            x["name"] = f"{x['name']} ({cls.maker(x['ref'])})"
 
     def list_systems(self, get) -> list[dict]:
         out = []
@@ -502,8 +497,8 @@ class Online:
         row = self._q1("SELECT refreshed FROM remote_systems WHERE source=? AND system=''", (source,))
         hours = getattr(src, "refresh_hours", self.refresh_hours)
         names = [k["name"] for k in src.known.values()]
-        # lists stored by 0.19.0/0.19.1: counts for names, or "Arcade" many times over
-        broken = any(re.match(r"^[0-9]+ packs?$", n) for n in names) or len(set(names)) < len(names)
+        # lists stored by 0.19.0/0.19.1: counts for names, or names without their maker
+        broken = any(re.match(r"^[0-9]+ packs?$", n) or not n.endswith(")") for n in names)
         if src.known and not broken and row and row[0] and not force and time.time() - row[0] < hours * 3600:
             return
         self._note(f"reading the {src.label} systems")
