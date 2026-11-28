@@ -35,4 +35,11 @@ else:
 chunks = [bytes([i]) * 4 * 100 for i in range(10)]           # 1000 frames, 100 per chunk
 out = b"".join(shape(skip_frames(iter(chunks), 250), 750, 0))
 assert len(out) == 3000 and out[:4] == bytes([2]) * 4 and out[200:204] == bytes([3]) * 4
+# results stored before the fade was added are measured again: the cache key carries the
+# engine's probe_version
+from catalog import Catalog  # noqa: E402
+assert GmeEngine.probe_version >= 2
+cat = Catalog(tmp / "c.sqlite")
+cat.put_probe("a.spc", 1, 1.0, "gme", [], [])
+assert cat.get_probe("a.spc", 1, 1.0, "gme") == [] and cat.get_probe("a.spc", 1, 1.0, "gme@2") is None
 print("spc: ok")

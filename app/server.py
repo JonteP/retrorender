@@ -44,7 +44,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.21.0"
+VERSION = "0.21.1"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -68,11 +68,14 @@ def _probe(path: str, mtime: float, size: int):
         rel = str(P.relative_to(LIBRARY))
     except ValueError:
         rel = None
-    tracks = CAT.get_probe(rel, size, mtime, eng.name) if rel else None
+    # an engine that changes what probe() reports bumps probe_version, so the stored
+    # results of the older version are measured again
+    key = eng.name if getattr(eng, "probe_version", 1) == 1 else f"{eng.name}@{eng.probe_version}"
+    tracks = CAT.get_probe(rel, size, mtime, key) if rel else None
     if tracks is None:
         tracks = eng.probe(P)
         if rel:
-            CAT.put_probe(rel, size, mtime, eng.name, tracks, chips_for(P, tracks))
+            CAT.put_probe(rel, size, mtime, key, tracks, chips_for(P, tracks))
     return eng, tracks
 
 

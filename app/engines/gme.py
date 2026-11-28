@@ -52,6 +52,7 @@ class GmeEngine(Engine):
     name = "gme"
     extensions = (".nsf", ".nsfe", ".gbs", ".spc", ".hes", ".kss", ".ay",
                   ".sap", ".vgm", ".vgz", ".gym")
+    probe_version = 2               # 2: tagged lengths include their fade
 
     def __init__(self, sample_rate: int = 44100, libname: str = "libgme.so.0"):
         self.sample_rate = sample_rate
