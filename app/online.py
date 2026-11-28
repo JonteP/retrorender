@@ -36,7 +36,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 log = logging.getLogger("online")
 
@@ -327,7 +327,68 @@ class VgmripsSource:
         return out
 
 
-SOURCES = {"joshw": JoshwSource, "vgmrips": VgmripsSource}
+# --- SMS Power! ---------------------------------------------------------------------------------
+def parse_smspower_vgms(page: str) -> list[dict]:
+    """Music/VGMs: every pack on one page, as
+    <div class='item'><div class='img'><a href='/Music/Slug'>…</a></div>
+      <div class='text'><p><a href='/Music/Slug'>Title</a> (50Hz) <br clear='all' /> SMS / PSG / YM2413</p></div></div>"""
+    out = []
+    for m in re.finditer(r"<div class='text'\s*>\s*<p>(.*?)</p>", page, re.S):
+        body = m.group(1)
+        # the page name: the title's link, or (a pack with no title, the BIOS) the image's
+        link = re.search(r"href='/Music/([^'#?]+)'", body) or \
+            ([None] + list(re.finditer(r"href='/Music/([^'#?]+)'", page[max(0, m.start() - 600):m.start()])))[-1]
+        if not link:
+            continue
+        slug = link.group(1)
+        head, _, tail = body.partition("<br clear='all' />")
+        if not tail:
+            head, tail = "", body
+        title = _text(re.sub(r"</?a[^>]*>", " ", head)) or re.sub(r"-[A-Z0-9]+.*$", "", slug)
+        parts = [x.strip() for x in _text(tail).split("/") if x.strip()]
+        if not parts:
+            continue
+        out.append({"slug": slug, "title": title, "system": parts[0], "chips": parts[1:]})
+    return out
+
+
+class SmspowerSource:
+    """SMS Power!: Sega's 8-bit consoles (Master System, Game Gear, SG-1000) as VGM packs.
+    One page lists every pack; the zip of a pack is uploads/Music/<page name>.zip."""
+    name = "smspower"
+    label = "SMS Power!"
+    description = "VGM packs of Sega's 8-bit consoles: Master System, Game Gear, SG-1000"
+    base = "https://www.smspower.org"
+    refresh_hours = 24 * 7
+    SYSTEMS = {"sms": "Sega Master System", "gg": "Sega Game Gear", "sg": "Sega SG-1000",
+               "sc": "Sega SC-3000", "omv": "Othello Multivision"}
+
+    def __init__(self, cfg: dict):
+        sc = cfg.get("smspower", {})
+        self.base = str(sc.get("base_url", self.base)).rstrip("/")
+        self.platforms = dict(self.SYSTEMS)
+        self._page: tuple[float, list[dict]] | None = None     # the list, for all systems at once
+
+    def platform(self, system: str) -> str:
+        return str(self.platforms.get(system, system.upper()))
+
+    def packs(self, get) -> list[dict]:
+        if not self._page or time.time() - self._page[0] > 600:
+            self._page = (time.time(), parse_smspower_vgms(get(self.base + "/Music/VGMs")))
+        return self._page[1]
+
+    def list_system(self, system: str, get) -> list[dict]:
+        out = []
+        for p in self.packs(get):
+            if p["system"].lower() != system:
+                continue
+            out.append({"name": p["slug"] + ".zip", "url": f"{self.base}/uploads/Music/{quote(p['slug'])}.zip",
+                        "size": "", "modified": "", "title": p["title"], "alt_title": "", "date": "",
+                        "developer": "", "publisher": "", "tags": ",".join(p["chips"]), "artist": ""})
+        return out
+
+
+SOURCES = {"joshw": JoshwSource, "vgmrips": VgmripsSource, "smspower": SmspowerSource}
 
 
 def safe_dirname(name: str) -> str:
@@ -353,7 +414,9 @@ class Online:
             "sources": {"joshw": {"enabled": bool(jc.get("enabled", False)),
                                   "systems": list(jc.get("systems", ["wii", "gcn", "nsf"]))},
                         "vgmrips": {"enabled": bool(vc.get("enabled", False)),
-                                    "systems": list(vc.get("systems", []))}},
+                                    "systems": list(vc.get("systems", []))},
+                        "smspower": {"enabled": bool(cfg.get("smspower", {}).get("enabled", False)),
+                                     "systems": list(cfg.get("smspower", {}).get("systems", ["sms", "gg"]))}},
         }
         self.refresh_hours = float(jc.get("refresh_hours", 24))
         self.delay = float(jc.get("delay_s", 2))

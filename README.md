@@ -284,6 +284,8 @@ konsoler, och hur stor cachen får bli. Källor:
   paket per spel, med kompositör och ljudchip. Listan över system (ett par hundra) läses
   från sidan när källan slås på; system med samma spel (Mega Drive och Genesis) visar varje
   paket en gång. Arkadkort hamnar under konsolen "Arcade". Listorna läses om en gång i veckan.
+- **SMS Power!**: VGM-pack av Segas 8-bitarskonsoler (Master System, Game Gear, SG-1000 med
+  flera), som VGMRips inte har. Hela listan är en sida (`Music/VGMs`), läst en gång i veckan.
 
 - **Biblioteket:** "Local + online" (bredvid sorteringen) visar det som finns online bland
   de lokala albumen, med ☁ och omslag från libretro-thumbnails när namnet matchar. Filtren
@@ -339,6 +341,7 @@ python3 tests/test_updates.py
 python3 tests/test_library.py
 python3 tests/test_online.py
 python3 tests/test_vgmrips.py
+python3 tests/test_smspower.py
 python3 tests/test_xsf.py
 ```
 
