@@ -40,11 +40,11 @@ from catalog import Catalog, chips_for
 from online import Online
 from library import Library
 from meta import MetaStore
-from policy import plan, settings_for, shape
+from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -315,15 +315,23 @@ class Handler(BaseHTTPRequestHandler):
         eng, t, s, _, _ = LIB.resolve(p, int(q.get("sub", 0)), q)
         JOSHW.played(str(p.relative_to(LIBRARY)))
         pl = plan(t, s)
-        frames = int(pl.seconds * SAMPLE_RATE)
+        total = int(pl.seconds * SAMPLE_RATE)
+        # start=<seconds>: seeking. The track is rendered from the start and the part before
+        # is thrown away (emulators cannot jump), so a late start takes a moment.
+        try:
+            skip = min(max(0, int(float(q.get("start", 0)) * SAMPLE_RATE)), max(0, total - SAMPLE_RATE))
+        except ValueError:
+            skip = 0
+        frames = total - skip
         fmt = q.get("fmt", "wav")
         title = (t.title or p.stem).encode("ascii", "replace").decode()
         if not head:
             # start the engine before any header goes out, so that a failure (missing BIOS,
             # a broken rip ...) becomes an error response and not an empty stream
-            chunks = iter(eng.render(p, t, frames))
+            chunks = iter(eng.render(p, t, total))
             first = next(chunks, b"")
-            pcm = shape(itertools.chain([first], chunks), frames, int(pl.fade_s * SAMPLE_RATE))
+            pcm = shape(skip_frames(itertools.chain([first], chunks), skip), frames,
+                        min(frames, int(pl.fade_s * SAMPLE_RATE)))
         if head:
             self.send_response(200)
             self.send_header("Content-Type", {"flac": "audio/flac", "mp3": "audio/mpeg"}.get(fmt, "audio/wav"))

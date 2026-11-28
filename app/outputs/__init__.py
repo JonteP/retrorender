@@ -69,12 +69,14 @@ class Session:
     def _start(self):
         s = self.song
         fmt = self.mgr.pick_format(self.dev)
-        url, meta = self.mgr.url_and_meta(s, self.dev, fmt)
+        start, self.seek_to = getattr(self, "seek_to", 0.0), 0.0
+        url, meta = self.mgr.url_and_meta(s, self.dev, fmt, start)
         mime = next((m for m in self.dev.formats if m in FORMATS[fmt]), MIME[fmt])
         log.info("%s: playing %s (%s)", self.dev.name, s.title, fmt)
         self.seen_playing = False
         self.started_at = time.time()
         self.played, self.run_since, self.status_at = 0.0, None, None
+        self.offset = start                 # a seek: the stream starts this far into the track
         self.dev.status = {"state": "IDLE"}
         self.url = url
         self.dev.load(url, mime, meta, s.duration or None)
@@ -160,7 +162,7 @@ class Session:
 
     def position(self) -> float:
         run = getattr(self, "run_since", None)
-        return getattr(self, "played", 0.0) + (time.time() - run if run else 0.0)
+        return getattr(self, "offset", 0.0) + getattr(self, "played", 0.0) + (time.time() - run if run else 0.0)
 
     def _advance(self, step: int) -> bool:
         nxt = self.index + step
@@ -179,9 +181,16 @@ class Session:
         if 0 <= nxt < n:
             self.goto(nxt)
 
-    def goto(self, index: int):
+    def seek(self, seconds: float):
+        """The current track again from `seconds` in."""
+        if self.song is None:
+            return
+        self.goto(self.index, start=max(0.0, float(seconds)))
+
+    def goto(self, index: int, start: float = 0.0):
         if not 0 <= index < len(self.songs):
             return
+        self.seek_to = start
         self.index = index
         self.gen += 1
         self._wake.set()
@@ -288,9 +297,11 @@ class Outputs:
                 return fmt
         return "mp3"
 
-    def url_and_meta(self, song, dev, fmt):
+    def url_and_meta(self, song, dev, fmt, start: float = 0.0):
         base = self.base_url(dev)
         url = f"{base}/render?path={quote(song.rel)}&sub={song.sub}&fmt={fmt}"
+        if start > 0:
+            url += f"&start={start:.1f}"
         al = self.lib.index.albums.get(song.album_id)
         from library import UNKNOWN
         artist = "" if song.artist == UNKNOWN else song.artist
@@ -355,6 +366,8 @@ class Outputs:
             s.stop()
         elif action == "goto" and s and value is not None:
             s.goto(int(value))
+        elif action == "seek" and s and value is not None:
+            s.seek(float(value))
         elif action == "repeat" and s and value in ("off", "all", "one"):
             s.repeat = value
         elif action == "volume" and value is not None:

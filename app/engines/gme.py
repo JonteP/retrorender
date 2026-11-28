@@ -11,8 +11,8 @@ from .base import Engine, EngineError, TrackInfo
 class _GmeInfo(C.Structure):
     _fields_ = (
         [("length", C.c_int), ("intro_length", C.c_int),
-         ("loop_length", C.c_int), ("play_length", C.c_int)]
-        + [(f"i{i}", C.c_int) for i in range(4, 16)]
+         ("loop_length", C.c_int), ("play_length", C.c_int), ("fade_length", C.c_int)]
+        + [(f"i{i}", C.c_int) for i in range(5, 16)]
         + [(n, C.c_char_p) for n in
            ("system", "game", "song", "author", "copyright", "comment", "dumper")]
         + [(f"s{i}", C.c_char_p) for i in range(7, 16)]
@@ -21,6 +21,27 @@ class _GmeInfo(C.Structure):
 
 def _s(b: bytes | None) -> str:
     return b.decode("utf-8", "replace") if b else ""
+
+
+def _spc_fade(path: Path):
+    """The fade (s) from an SPC's ID666 tag, for libgme versions that do not report it.
+    Text tags hold it as up to 5 digits of milliseconds at 0xAC, binary ones as 4 bytes."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(0xD8)
+    except OSError:
+        return None
+    if len(h) < 0xD8 or h[0x23] != 26:          # no ID666 tag
+        return None
+    raw = h[0xAC:0xB1]
+    text = raw.split(b"\0")[0]
+    if text and text.isdigit():
+        ms = int(text)
+    elif not text and all(b == 0 for b in raw):
+        return None
+    else:
+        ms = int.from_bytes(h[0xAC:0xB0], "little")
+    return ms / 1000.0 if 0 < ms < 60000 else None
 
 
 def _ms(v: int):
@@ -98,14 +119,25 @@ class GmeEngine(Engine):
                 intro = _ms(inf.intro_length)
                 if loop and intro is None:
                     intro = 0.0
+                length = None if loop else _ms(inf.length)
+                extra = {"date": _s(inf.copyright)}
+                if length:
+                    # a tagged length (SPC's ID666, NSFE) is where the fade starts: play on
+                    # for the fade the file asks for (libgme 0.6.3+), else the usual 8 s
+                    fade = _ms(inf.fade_length) if 0 < inf.fade_length < 60000 else None
+                    if fade is None and path.suffix.lower() == ".spc":
+                        fade = _spc_fade(path) or 8.0
+                    if fade:
+                        length += fade
+                        extra.update(fade_at_end=True, fade_s=fade)
                 out.append(TrackInfo(
                     index=i, title=_s(inf.song), author=_s(inf.author),
                     game=_s(inf.game), system=_s(inf.system),
                     # length only applies if the track has NO known loop
-                    length_s=None if loop else _ms(inf.length),
+                    length_s=length,
                     intro_s=intro if loop else None, loop_s=loop,
                     sample_rate=self.sample_rate,
-                    extra={"date": _s(inf.copyright)},
+                    extra=extra,
                 ))
                 self.lib.gme_free_info(p)
             return out

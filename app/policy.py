@@ -66,6 +66,17 @@ def plan(track: TrackInfo, s: dict) -> Plan:
     return Plan(t, min(s["fade_s"], t / 2), "unknown length, default time")
 
 
+def skip_frames(chunks: Iterator[bytes], frames: int) -> Iterator[bytes]:
+    """Drops the first `frames` s16le stereo frames (seeking)."""
+    left = frames * 4
+    for c in chunks:
+        if left >= len(c):
+            left -= len(c)
+            continue
+        yield c[left:] if left else c
+        left = 0
+
+
 def shape(chunks: Iterator[bytes], frames: int, fade_frames: int) -> Iterator[bytes]:
     """Exactly `frames` s16le stereo frames out: cuts, pads with silence, fades out."""
     total = frames * 4

@@ -18,6 +18,7 @@
   a { color: inherit; text-decoration: none; }
   a.link { color: var(--accent); }
   a.link:hover { text-decoration: underline; }
+  header .back { padding: 2px 10px; font-size: 18px; line-height: 1.2; margin-right: -12px; }
   header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 24px;
     padding: 12px 24px; background: rgba(17,20,24,.92); backdrop-filter: blur(6px);
     border-bottom: 1px solid var(--line); }
@@ -103,7 +104,10 @@
     text-overflow: ellipsis; }
   .player .prog { flex: 1; min-width: 120px; display: flex; gap: 10px; align-items: center;
     font: 12px var(--mono); color: var(--muted); }
-  .player .pbar { flex: 1; height: 4px; border-radius: 2px; background: var(--panel2); overflow: hidden; }
+  .player .pwrap { flex: 1; padding: 8px 0; cursor: pointer; touch-action: none; }
+  .player .pbar { height: 4px; border-radius: 2px; background: var(--panel2); overflow: hidden; }
+  .player .pwrap:hover .pbar { height: 6px; margin: -1px 0; }
+  .player .pwrap.seeking #pfill { background: var(--text); }
   .player #pfill { height: 100%; width: 0; background: var(--accent); }
   .player .ctl { display: flex; gap: 6px; align-items: center; }
   .player .ctl button { padding: 4px 8px; min-width: 38px; font-size: 16px; line-height: 1.3; }
@@ -182,6 +186,9 @@
   .mosaic div { background: center/cover; }
   .mosaic.one { grid-template-columns: 1fr; grid-template-rows: 1fr; }
   .side input[type=search] { margin-top: 6px; }
+  .searchrow { display: flex; gap: 6px; align-items: center; }
+  .searchrow input { flex: 1; min-width: 0; }
+  .searchrow select { margin-top: 6px; flex: none; max-width: 46%; }
   .side .sub { padding-left: 20px; }
   .side details > summary { display: none; }
   @media (max-width: 860px) { .side details > summary { display: block; margin-top: 10px; } }
@@ -238,13 +245,13 @@
 </head>
 <body>
 <header>
+  <button class="back" id="back" title="Back" hidden>←</button>
   <div class="logo">retro<span>render</span></div>
   <nav>
     <a href="#/" data-nav="overview">Overview</a>
     <a href="#/library" data-nav="library">Library</a>
     <a href="#/playlists" data-nav="playlists">Playlists</a>
     <a href="#/settings" data-nav="settings">Settings</a>
-    <a href="#/catalog" data-nav="catalog">Catalog</a>
   </nav>
   <span class="upd" id="upd" hidden></span>
   <div class="ver" id="ver"></div>
@@ -263,7 +270,7 @@
     <button id="pQueue" title="Queue">☰<span class="badge" id="qcount"></span></button>
   </div>
   <audio id="audio" preload="none"></audio>
-  <div class="prog"><span id="tCur">0:00</span><div class="pbar"><div id="pfill"></div></div><span id="tDur">0:00</span></div>
+  <div class="prog"><span id="tCur">0:00</span><div class="pwrap" id="pwrap" title="Click or drag to jump"><div class="pbar"><div id="pfill"></div></div></div><span id="tDur">0:00</span></div>
   <div class="remote" id="remote" hidden>
     <span id="rState"></span>
     <button id="pStop" title="Stop and let go of the device">⏹</button>
@@ -448,10 +455,12 @@ function cycleRepeat() {
 }
 
 // this browser
-function startLocal() {
+let localOffset = 0;            // a jump in the browser: the stream starts this far in
+function startLocal(start = 0) {
   const a = $("#audio"), t = queue[qi];
   if (!t) return;
-  a.src = t.render; a.play().catch(() => {});
+  localOffset = start;
+  a.src = t.render + (start ? `&start=${start.toFixed(1)}` : ""); a.play().catch(() => {});
   setNow(t);
 }
 // a track that cannot start: ask the server why instead of skipping on in silence
@@ -469,7 +478,7 @@ $("#audio").addEventListener("error", async () => {
 });
 $("#audio").addEventListener("ended", () => {
   if (isRemote()) return;
-  if (repeat === "one") { const a = $("#audio"); a.currentTime = 0; return a.play().catch(() => {}); }
+  if (repeat === "one") return startLocal(0);
   step(1);
 });
 
@@ -499,7 +508,7 @@ async function remote(action, value) {
 
 $("#pPrev").onclick = () => {
   const a = $("#audio");
-  if (!isRemote() && a.currentTime > 3) { a.currentTime = 0; return; }
+  if (!isRemote() && localOffset + a.currentTime > 3) { startLocal(0); return; }
   step(-1);
 };
 $("#pNext").onclick = () => step(1);
@@ -551,11 +560,41 @@ function syncTrackButtons() {
   });
 }
 const audioEl = $("#audio");
-audioEl.addEventListener("timeupdate", () => { if (!isRemote()) showProgress(audioEl.currentTime, queue[qi]?.duration || audioEl.duration); });
+audioEl.addEventListener("timeupdate", () => {
+  if (!isRemote() && !seekDrag) showProgress(localOffset + audioEl.currentTime, queue[qi]?.duration || audioEl.duration);
+});
+// jumping: the server renders the track from its start and skips ahead, so a jump far in
+// takes a moment (the music is emulated, there is no file to jump in)
+let seekDrag = false;
+function seekTo(sec) {
+  const t = queue[qi];
+  if (!t || !t.duration) return;
+  sec = Math.max(0, Math.min(sec, t.duration - 1));
+  if (isRemote()) { rPos = { pos: sec, at: Date.now(), playing: false, dur: t.duration }; return remote("seek", sec); }
+  toast(sec > 60 ? "Jumping… (the track is played up to there first)" : "Jumping…");
+  startLocal(sec);
+}
+(() => {
+  const w = $("#pwrap");
+  const frac = (e) => { const r = w.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  const dur = () => queue[qi]?.duration || 0;
+  w.addEventListener("pointerdown", (e) => {
+    if (!dur()) return;
+    seekDrag = true; w.classList.add("seeking"); w.setPointerCapture(e.pointerId);
+    showProgress(frac(e) * dur(), dur());
+  });
+  w.addEventListener("pointermove", (e) => { if (seekDrag) showProgress(frac(e) * dur(), dur()); });
+  w.addEventListener("pointerup", (e) => {
+    if (!seekDrag) return;
+    seekDrag = false; w.classList.remove("seeking");
+    seekTo(frac(e) * dur());
+  });
+  w.addEventListener("pointercancel", () => { seekDrag = false; w.classList.remove("seeking"); });
+})();
 audioEl.addEventListener("play", () => { if (!isRemote()) showPlaying(true); });
 audioEl.addEventListener("pause", () => { if (!isRemote()) showPlaying(false); });
 setInterval(() => {
-  if (!isRemote() || !rPos) return;
+  if (!isRemote() || !rPos || seekDrag) return;
   const cur = rPos.pos + (rPos.playing ? (Date.now() - rPos.at) / 1000 : 0);
   showProgress(Math.min(cur, rPos.dur || cur), rPos.dur);
 }, 500);
@@ -811,26 +850,29 @@ function parseHash() {
   const [path, qs] = h.split("?");
   return { parts: path.split("/").filter(Boolean), q: new URLSearchParams(qs || "") };
 }
-// Each tab remembers where you were (an album, filters, a playlist) and the scroll position,
-// so going to Settings and back to Library lands on the same album. Clicking the tab you
-// are already on goes to its start.
-const SECTION = { library: "library", album: "library", online: "library", playlists: "playlists", playlist: "playlists" };
-const lastHash = {}, scrollAt = {};
-let curHash = location.hash;
-document.querySelector("nav").addEventListener("click", (e) => {
-  const a = e.target.closest("a[data-nav]");
-  if (!a) return;
-  const sec = a.dataset.nav, here = SECTION[(parseHash().parts[0] || "")];
-  if (sec !== here && lastHash[sec] && lastHash[sec] !== location.hash) { e.preventDefault(); location.hash = lastHash[sec]; }
-});
+// ← goes back one page (an album -> the search it came from, Settings -> the album), with the
+// scroll position it had. The tabs go to the start of their page.
+// Each history entry gets a number: 0 is where this tab started, so ← shows when there is
+// a page of ours to go back to (also after a reload).
+const scrollAt = {};
+let curHash = location.hash, pageIdx = -1, replacing = false;
+const replaceHash = (h) => { replacing = true; location.replace(h); };
+$("#back").onclick = () => { if (pageIdx > 0) history.back(); };
 async function route() {
   const { parts, q } = parseHash();
   const page = parts[0] || "overview";
   scrollAt[curHash] = window.scrollY;
+  const st = history.state;
+  if (st && typeof st.idx === "number") pageIdx = st.idx;           // back / forward / reload
+  else {
+    pageIdx = replacing ? Math.max(0, pageIdx) : pageIdx + 1;
+    history.replaceState({ idx: pageIdx }, "", location.href);
+  }
+  replacing = false;
   curHash = location.hash;
-  if (SECTION[page]) lastHash[SECTION[page]] = location.hash;
+  $("#back").hidden = pageIdx <= 0;
   document.querySelectorAll("nav a").forEach((a) =>
-    a.classList.toggle("on", a.dataset.nav === ({ album: "library", online: "library", playlist: "playlists" }[page] || page)));
+    a.classList.toggle("on", a.dataset.nav === ({ album: "library", online: "library", playlist: "playlists", catalog: "settings" }[page] || page)));
   const v = $("#view");
   try {
     if (page === "library") await viewLibrary(v, q);
@@ -839,7 +881,7 @@ async function route() {
     else if (page === "playlists") await viewPlaylists(v);
     else if (page === "playlist") await viewPlaylist(v, parts[1]);
     else if (page === "catalog") await viewCatalog(v);
-    else if (page === "joshw") { location.replace("#/settings"); return; }
+    else if (page === "joshw") { replaceHash("#/settings"); return; }
     else if (page === "settings") await viewSettings(v);
     else await viewOverview(v);
   } catch (e) { v.innerHTML = `<div class="card"><b>Error:</b> ${esc(e.message)}</div>`; }
@@ -908,7 +950,8 @@ async function confirmRegenerateAll(path) {
 }
 
 // --- library --------------------------------------------------------------------------------
-const FILTERS = ["platform", "artist", "year", "chip", "q", "sort"];
+const FILTERS = ["platform", "artist", "year", "chip", "q", "in", "sort"];
+const SEARCH_IN = [["", "Everywhere"], ["albums", "Album titles"], ["tracks", "Track titles"], ["composers", "Composers"]];
 let facetCache = null;
 async function viewLibrary(v, q) {
   const params = new URLSearchParams();
@@ -922,7 +965,8 @@ async function viewLibrary(v, q) {
     if (val == null || p.get(k) === val) p.delete(k); else p.set(k, val);
     return "#/library?" + p; };
   const artistName = q.get("artist") ? (facets.artists.find((a) => a.id === q.get("artist")) || {}).name : null;
-  const title = [q.get("platform"), artistName, q.get("year"), q.get("chip"), q.get("q") && `“${q.get("q")}”`]
+  const title = [q.get("platform"), artistName, q.get("year"), q.get("chip"),
+    q.get("q") && `“${q.get("q")}”${q.get("in") ? " in " + SEARCH_IN.find(([k]) => k === q.get("in"))[1].toLowerCase() : ""}`]
     .filter(Boolean).join(" · ") || "All albums";
   // years grouped by decade; the years of the chosen decade are listed under it
   const decades = {};
@@ -931,10 +975,15 @@ async function viewLibrary(v, q) {
   const side = (label, items) => items.length ? `<h2>${label}</h2>${items.join("")}` : "";
   const a = (href, on, name, n, cls = "") => `<a href="${href}" class="${on ? "on" : ""} ${cls}"><span>${esc(name)}</span><span>${n}</span></a>`;
   const filtered = params.toString() && !(params.size === 1 && params.get("sort"));
+  const tracksCard = res.songs.length ? `<div class="card" style="margin:20px 0"><h2>Matching tracks</h2>
+        ${trackTable(res.songs.slice(0, 30), { album: true })}
+        ${res.songs.length > 30 ? `<p class="muted">Showing 30 of ${res.songs.length}${res.songs.length >= 200 ? "+" : ""}. Play all plays every match.</p>` : ""}</div>` : "";
   v.innerHTML = `
   <div class="lib">
     <aside class="side">
-      <input type="search" id="search" placeholder="Search titles, composers, consoles" value="${esc(q.get("q") || "")}">
+      <div class="searchrow"><input type="search" id="search" placeholder="Search" value="${esc(q.get("q") || "")}">
+        <select id="searchIn" class="sort" title="What to search">${SEARCH_IN.map(([k, l]) =>
+          `<option value="${k}" ${(q.get("in") || "") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <details id="facets" ${matchMedia("(max-width: 860px)").matches ? "" : "open"}><summary>Browse by console, year, chip, composer</summary>
       ${side("Consoles", facets.platforms.map((p) => a(link("platform", p.name), q.get("platform") === p.name, p.name, p.albums)))}
       ${side("Years", Object.entries(decades).flatMap(([d, n]) => [a(link("year", d), yq === d, d, n),
@@ -961,12 +1010,12 @@ async function viewLibrary(v, q) {
           ${filtered ? `<a class="link" href="#/library">Clear filters</a>` : ""}
         </div>
       </div>
-      ${res.songs.length ? `<div class="card" style="margin-bottom:20px"><h2>Matching tracks</h2>
-        ${trackTable(res.songs.slice(0, 30), { album: true })}
-        ${res.songs.length > 30 ? `<p class="muted">Showing 30 of ${res.songs.length}${res.songs.length >= 200 ? "+" : ""}. Play all plays every match.</p>` : ""}</div>` : ""}
+      ${q.get("in") === "tracks" ? tracksCard : ""}
+      ${q.get("in") === "tracks" && res.songs.length ? `<h2 style="margin-top:8px">Their albums</h2>` : ""}
       <div class="albums" id="grid">${res.albums.map(albumCard).join("") || `<p class="muted">Nothing found.</p>`}</div>
       ${res.total > res.albums.length ? `<div class="row" style="justify-content:center;margin:20px 0">
         <button id="more">Show more (${res.total - res.albums.length} left)</button></div>` : ""}
+      ${q.get("in") !== "tracks" ? tracksCard : ""}
     </section>
   </div>`;
   // search as you type; the page is redrawn, so the field gets its focus back
@@ -978,10 +1027,15 @@ async function viewLibrary(v, q) {
     if (val) p.set("q", val); else p.delete("q");
     if (val === (q.get("q") || "")) return;
     searchFocus = document.activeElement === s;
-    location.replace("#/library" + (p.toString() ? "?" + p : ""));
+    replaceHash("#/library" + (p.toString() ? "?" + p : ""));
   };
   s.oninput = () => { clearTimeout(typing); typing = setTimeout(go, 350); };
   s.onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(typing); go(); } };
+  $("#searchIn").onchange = (e) => {
+    const p = new URLSearchParams(params);
+    if (e.target.value) p.set("in", e.target.value); else p.delete("in");
+    replaceHash("#/library" + (p.toString() ? "?" + p : ""));
+  };
   $("#sort").onchange = (e) => (location.hash = link("sort", e.target.value || null));
   const listArtists = () => {
     const f = $("#afilter").value.trim().toLowerCase();
@@ -1024,7 +1078,7 @@ function albumCard(a) {
 // an album in an online library that is not downloaded: the cover is looked up by name
 function onlineCard(a) {
   const st = a.online.state;
-  return `<a class="album online" href="#/online/${a.online.id}">
+  return `<a class="album online" href="#/online/${a.online.id}" title="${esc(a.file || a.name)}">
     <div class="cover"><div class="ph">${esc(a.platform)}<br><b>${esc(initials(a.name))}</b></div>
       <div class="rcover" style="background-image:url('/api/online/${a.online.id}/cover')"></div>
       <span class="cloud" title="In an online library (${esc(a.online.source)})">☁</span>
@@ -1119,7 +1173,7 @@ function bindTracks(root, tracks) {
 // --- an album in an online library ----------------------------------------------------------
 async function viewOnline(v, rid) {
   const r = await api(`online/${rid}`);
-  if (r.albums && r.albums.length) { location.replace("#/album/" + r.albums[0].id); return; }
+  if (r.albums && r.albums.length) { replaceHash("#/album/" + r.albums[0].id); return; }
   const st = r.online.state;
   v.innerHTML = `
     <div class="ahead">
@@ -1462,7 +1516,8 @@ async function viewSettings(v) {
   let order = c.order.slice();
   const st = s.status || {};
   v.innerHTML = `<h1>Settings</h1>
-    <p class="muted">Changes are saved as you make them, in <span class="mono">${esc(s.path)}</span>.</p>
+    <p class="muted">Changes are saved as you make them, in <span class="mono">${esc(s.path)}</span>.
+      · <a class="link" href="#/catalog">Duplicates and editions</a></p>
     ${s.writable ? "" : `<div class="warnbox">The meta folder is read-only, so settings cannot be saved.</div>`}
     <section class="card" style="max-width:760px">
       <h2>Covers</h2>

@@ -112,8 +112,8 @@ class FakeMgr:
     def pick_format(self, dev):
         return "flac"
 
-    def url_and_meta(self, s, dev, fmt):
-        return f"http://nas/{s.id}", {}
+    def url_and_meta(self, s, dev, fmt, start=0.0):
+        return f"http://nas/{s.id}" + (f"?start={start:g}" if start else ""), {}
 
 
 def wait_for(cond, what):
@@ -142,6 +142,10 @@ wait_for(lambda: d.loads[-1] == "http://nas/s2", "replaced current song starts")
 ses.repeat = "one"
 time.sleep(2.2); d.finish()
 wait_for(lambda: len(d.loads) == 5 and d.loads[-1] == "http://nas/s2", "repeat one")
+# seeking loads the same track again from a point in it; the clock counts from there
+ses.seek(42)
+wait_for(lambda: d.loads[-1] == "http://nas/s2?start=42", "seek")
+assert ses.position() >= 42
 ses.repeat = "off"
 time.sleep(2.2); d.finish()
 wait_for(lambda: ses.stopped, "stops at the end without repeat")
