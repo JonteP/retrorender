@@ -111,7 +111,7 @@ rediscover_minutes = 10
 format = "auto"
 
 [updates]
-# Show "Update ready" in the web UI when GitHub has built a newer image than the one
-# running (asks the GitHub API every few minutes; restart the app to update).
+# Show "Update building…" while GitHub builds a newer image and "Update ready" when it is
+# done (asks the GitHub API every minute; restart the app to update).
 check = true
-interval_minutes = 5
+interval_minutes = 1

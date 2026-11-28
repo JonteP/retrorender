@@ -29,6 +29,7 @@
   header .upd { margin-left: auto; padding: 3px 10px; border-radius: 99px; background: var(--accent); color: #1b1407;
     font-size: 12px; font-weight: 600; white-space: nowrap; cursor: help; }
   header .upd:not([hidden]) + .ver { margin-left: 12px; }
+  header .upd.building { background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
   main { padding: 24px; padding-bottom: 110px; max-width: 1400px; margin: 0 auto; }
   h1 { font-size: 22px; margin: 0 0 4px; }
   h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600;
@@ -1776,18 +1777,23 @@ const verText = (s) => `v${s.version} · ${s.build?.commit || "local"}`;
 function showVersion(s) {
   $("#ver").textContent = verText(s);
   const u = s.update || {}, b = $("#upd");
-  b.hidden = !u.available;
+  b.hidden = !u.available && !u.building;
+  b.classList.toggle("building", !u.available && !!u.building);
   if (u.available) {
     b.textContent = `Update ready: ${u.latest.commit}`;
     b.title = `A newer image is built (${u.latest.commit}${u.latest.title ? ": " + u.latest.title : ""}). `
       + "Restart the app in TrueNAS to get it.";
+  } else if (u.building) {
+    b.textContent = "Update building…";
+    b.title = `${u.building.commit}${u.building.title ? ": " + u.building.title : ""}. `
+      + "A restart now would still get the old version.";
   }
 }
 async function refreshVersion() {
   try { showVersion(await api("status")); } catch (e) { /* offline */ }
 }
 refreshVersion();
-setInterval(() => { if (!document.hidden) refreshVersion(); }, 60000);
+setInterval(() => { if (!document.hidden) refreshVersion(); }, 30000);
 api("settings").then((s) => document.body.classList.toggle("covers-whole", s.covers.shape === "original")).catch(() => {});
 restoreQueue();
 showControls();
