@@ -137,4 +137,34 @@ with tempfile.TemporaryDirectory() as tmp:
     tracks = eng.probe(seqarc)
     assert [(t.index, t.title) for t in tracks] == [(1, "k_bianco"), (2, "t_title")], tracks
     assert tracks[0].loop_s and abs(tracks[0].loop_s - 2.0) < 0.05, tracks[0]
+
+# --- Sunshine Yoshi drums: track 15 of music marked in the sound table stays muted ---
+from engines.jaudio.render import track_names  # noqa: E402
+from engines.jaudio.banks1 import parse_seq_swbits, YOSHI_PERCUSSION  # noqa: E402
+yoshi = bytes([0xFD, 0x00, 0x78, 0xC1, 0x0F, 0, 0, 0x0F, 0x3C, 0x08, 0x64, 0x64, 0x30, 0xFF, 0xFF,
+               0x40, 0x08, 0x64, 0x64, 0x30, 0xFF])     # root note + child 15 note
+assert track_names(yoshi, version=1) == ["root", "root.15"]
+assert track_names(yoshi, version=1, held_mute=("root.15",)) == ["root"]
+table = bytearray(0x50 + 0x10 * 3)
+struct.pack_into(">HH", table, 6 + 4 * 16, 3, 0)         # category 16: 3 sequences from 0
+struct.pack_into(">I", table, 0x50 + 0x10 * 2, YOSHI_PERCUSSION)
+assert parse_seq_swbits(bytes(table), 0) == [0, 0, YOSHI_PERCUSSION]
+raw2 = b"\xff" * 16 + ww + yoshi
+idx2 = barc(b"sequence.arc", [(b"se.scom", 0, 16), (b"k_bianco.com", 16, len(ww)),
+                              (b"k_mare.com", 16 + len(ww), len(yoshi))])
+head = 0x30
+aaf2 = (struct.pack(">IIII", 1, head, len(table), 0) + struct.pack(">IIII", 4, head + len(table), len(idx2), 0)
+        + struct.pack(">I", 0)).ljust(head, b"\0") + bytes(table) + idx2
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp) / "AudioRes"
+    (root / "Seqs").mkdir(parents=True)
+    (root / "mSound.aaf").write_bytes(aaf2)
+    seqarc = root / "Seqs" / "sequence.arc"
+    seqarc.write_bytes(raw2)
+    eng = JAudioEngine()
+    tr = {t.index: t for t in eng.probe(seqarc)}
+    assert sorted(tr) == [1, 2], tr
+    assert eng._held_mute(seqarc, 2) == ("root.15",) and eng._held_mute(seqarc, 1) == ()
+    assert eng.voices(seqarc, tr[2]) == ["root"], eng.voices(seqarc, tr[2])
+    assert len(b"".join(eng.render(seqarc, tr[2], 4410))) == 4410 * 4
 print("ok: sunshine")
