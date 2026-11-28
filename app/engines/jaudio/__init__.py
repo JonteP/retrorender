@@ -7,7 +7,7 @@ SMGCommunity/Petari):
 - JAudio 1 (Wind Waker): sequences packed in a RARC archive (JaiSeqs.arc) + JaiInit.aaf
   with banks, samples in Banks/*.aw (seq1.py, banks1.py, rarc.py)
 - JAudio 1 (Super Mario Sunshine): sequences in a raw Seqs/sequence.arc, indexed by a BARC
-  chunk in mSound.aaf (shipped inside /data/nintendo.arc)
+  chunk in mSound.aaf (shipped inside /data/nintendo.szs, a Yaz0 RARC)
 render.py mixes the voices for both. The bank file is looked up next to the sequence, in
 the parent folder and in sibling folders such as "Waves".
 """
@@ -58,7 +58,7 @@ def _bankset(bankfile: str, aw_dir: str = ""):
     if p.suffix.lower() == ".aaf":
         from .banks1 import BankSet1
         return BankSet1(p, aw)
-    if p.suffix.lower() == ".arc":                  # Sunshine: mSound.aaf inside nintendo.arc
+    if p.suffix.lower() in (".arc", ".szs"):        # Sunshine: mSound.aaf inside nintendo.szs
         from .banks1 import BankSet1
         from .rarc import read_rarc
         files = read_rarc(p.read_bytes())
@@ -79,7 +79,8 @@ def _archive(path: str, mtime: float):
 def find_banks(seq: Path) -> Optional[Path]:
     """The bank file for a sequence (.baa, or JaiInit.aaf / mSound.aaf for JAudio 1): same
     folder, parent, or a sibling folder. Super Mario Sunshine keeps mSound.aaf inside
-    /data/nintendo.arc, which is also accepted (next to AudioRes or in a data/ folder)."""
+    /data/nintendo.szs (the game code asks for nintendo.arc), which is also accepted, next
+    to AudioRes or in a data/ folder."""
     seen = []
     for d in (seq.parent, seq.parent.parent):
         seen.append(d)
@@ -92,9 +93,10 @@ def find_banks(seq: Path) -> Optional[Path]:
                 return hits[0]
     for d in (seq.parent, seq.parent.parent, seq.parent.parent.parent):
         for sub in (d, _iglob_dir(d, "data")):
-            hit = _iglob(sub, "nintendo.arc") if sub else None
-            if hit and hit != seq:
-                return hit
+            for name in ("nintendo.szs", "nintendo.arc"):     # .szs on the retail disc
+                hit = _iglob(sub, name) if sub else None
+                if hit and hit != seq:
+                    return hit
     return None
 
 
@@ -184,8 +186,8 @@ class JAudioEngine(Engine):
     def _banks(self, path: Path):
         bankfile = find_banks(path)
         if bankfile is None:
-            raise EngineError("no instrument banks (.baa, JaiInit.aaf, mSound.aaf or nintendo.arc) found near the sequence")
-        v1 = bankfile.suffix.lower() in (".aaf", ".arc")
+            raise EngineError("no instrument banks (.baa, JaiInit.aaf, mSound.aaf or nintendo.szs) found near the sequence")
+        v1 = bankfile.suffix.lower() in (".aaf", ".arc", ".szs")
         with _bank_lock:
             return _bankset(str(bankfile), str(_aw_dir(bankfile, path)) if v1 else ""), (1 if v1 else 2)
 
