@@ -49,6 +49,11 @@ class Engine:
     name = "base"
     extensions: tuple[str, ...] = ()
     probe_version = 1               # bump when probe() reports something new (cached results)
+
+    def probe_deps(self, path: Path) -> list:
+        """Other files that what probe() reports depends on (e.g. instrument banks next to a
+        sequence). The cached probe is measured again when one of them appears or changes."""
+        return []
     insight = "audio"
     # settings the engine takes for a whole render, e.g.
     # {"key": "fx_send", "label": "Reverb", "min": 0, "max": 1, "step": 0.05, "default": 0.35}

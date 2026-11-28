@@ -100,7 +100,7 @@ def yaz0_literal(d):
     return bytes(out)
 
 
-# --- Super Mario Sunshine layout: mSound.aaf (in a Yaz0 nintendo.arc) indexes Seqs/sequence.arc ---
+# --- Super Mario Sunshine layout: mSound.aaf (in a Yaz0 nintendo.szs) indexes Seqs/sequence.arc ---
 import tempfile  # noqa: E402
 from engines.jaudio import JAudioEngine  # noqa: E402
 
@@ -128,12 +128,13 @@ with tempfile.TemporaryDirectory() as tmp:
     seqarc.write_bytes(raw)
     eng = JAudioEngine()
     assert eng.probe(seqarc) == []                  # no mSound.aaf anywhere yet
-    nin = root / "data" / "nintendo.arc"
+    assert eng.probe_deps(seqarc) == []
+    nin = root / "data" / "nintendo.szs"
     nin.write_bytes(yaz0_literal(rarc([(b"mSound.aaf", aaf), (b"font.bfn", b"x")])))
     from engines.jaudio import _bankset  # noqa: E402
     _bankset.cache_clear()
+    assert eng.probe_deps(seqarc) == [nin]          # a new cache key: measured again
     tracks = eng.probe(seqarc)
     assert [(t.index, t.title) for t in tracks] == [(1, "k_bianco"), (2, "t_title")], tracks
     assert tracks[0].loop_s and abs(tracks[0].loop_s - 2.0) < 0.05, tracks[0]
-    assert eng.probe(nin) == []                     # nintendo.arc itself is no album
 print("ok: sunshine")
