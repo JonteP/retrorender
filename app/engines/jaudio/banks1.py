@@ -98,6 +98,17 @@ def parse_fx_scene(d: bytes, base: int, scene: int = 0):
     return pairs or None
 
 
+YOSHI_PERCUSSION = 0x10000000     # Sunshine MSBgmSwBit: track 15 plays only on Yoshi
+
+
+def parse_seq_swbits(d: bytes, base: int) -> list:
+    """Switch bits of the sequences from the sound table (JAIData): per category a count
+    and a first index (u16 pairs from 0x6), sound infos of 0x10 bytes from 0x50, mSwBit
+    first. Category 16 holds the sequences, indexed like the sequence archive."""
+    count, first = struct.unpack_from(">HH", d, base + 6 + 4 * 16)
+    return [u32(d, base + 0x50 + 0x10 * (first + i)) for i in range(count)]
+
+
 class BankSet1:
     """JaiInit.aaf / mSound.aaf: bank virtual id (as used by sequences) -> (insts, waves).
     Sunshine's mSound.aaf also carries a BARC index of the sequences (self.barc)."""
@@ -109,6 +120,7 @@ class BankSet1:
             d = aaf.read_bytes()
             aw_dir = aw_dir or aaf.parent / "Banks"
         self.barc = None
+        self.seq_swbits = []
         o, bnk, ws, fx_off = 0, [], [], None
         while True:
             t = u32(d, o); o += 4
@@ -122,6 +134,8 @@ class BankSet1:
             else:
                 if t == 7:
                     fx_off = u32(d, o)
+                elif t == 1 and u32(d, o):
+                    self.seq_swbits = parse_seq_swbits(d, u32(d, o))
                 elif t == 4 and d[u32(d, o):u32(d, o) + 4] == b"BARC":
                     from .rarc import read_barc
                     self.barc = read_barc(d[u32(d, o):])

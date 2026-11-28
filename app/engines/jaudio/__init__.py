@@ -168,7 +168,7 @@ class JAudioEngine(Engine):
         if data is None:
             return []
         _, version = self._banks(path)
-        return track_names(data, version=version)
+        return track_names(data, version=version, held_mute=self._held_mute(path, idx))
 
     probe_version = 2               # Sunshine sequence.arc (was reported empty before v0.22)
 
@@ -190,6 +190,22 @@ class JAudioEngine(Engine):
         v1 = bankfile.suffix.lower() in (".aaf", ".arc", ".szs")
         with _bank_lock:
             return _bankset(str(bankfile), str(_aw_dir(bankfile, path)) if v1 else ""), (1 if v1 else 2)
+
+    def _held_mute(self, path: Path, index: int) -> tuple:
+        """Tracks the game keeps muted at the start: in Sunshine, stage music marked with
+        the Yoshi-percussion bit has its drums on track 15, unmuted only while riding Yoshi
+        (MSBgm::setStageBgmYoshiPercussion)."""
+        if path.suffix.lower() != ".arc":
+            return ()
+        try:
+            banks, _ = self._banks(path)
+        except Exception:
+            return ()
+        from .banks1 import YOSHI_PERCUSSION
+        bits = getattr(banks, "seq_swbits", None) or []
+        if getattr(banks, "barc", None) and index < len(bits) and bits[index] & YOSHI_PERCUSSION:
+            return ("root.15",)
+        return ()
 
     def _barc(self, path: Path):
         """Sunshine: Seqs/sequence.arc is a raw blob, indexed by the BARC chunk in mSound.aaf.
@@ -255,7 +271,8 @@ class JAudioEngine(Engine):
             raise EngineError(f"sequence {track.index} not found in {path.name}")
         left = frames
         for chunk in stream(data, banks, self.sample_rate, frames / self.sample_rate + 0.05,
-                            fx_send=self.fx_send, version=version):
+                            fx_send=self.fx_send, version=version,
+                            held_mute=self._held_mute(path, track.index)):
             pcm = (np.clip(chunk, -1, 1) * 32767).astype("<i2")[:left]
             left -= len(pcm)
             yield pcm.tobytes()
