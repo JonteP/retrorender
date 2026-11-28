@@ -378,7 +378,8 @@ class WebUI:
         year = int(r["date"][:4]) if r["date"][:4].isdigit() else None
         return {"id": f"rm-{r['id']}", "name": r["title"], "alt_title": r["alt_title"],
                 "unplayable": self._unplayable(r),
-                "platform": o.platform(r["system"], r["source"]), "year": year, "artists": [],
+                "platform": o.platform(r["system"], r["source"]), "year": year,
+                "artists": [{"name": n.strip()} for n in (r.get("artist") or "").split(",") if n.strip()],
                 "developer": r["developer"], "publisher": r["publisher"], "size": r["size"],
                 "cover": False, "online": {"id": r["id"], "state": r["state"], "source": r["source"],
                                            "error": r["error"]}}

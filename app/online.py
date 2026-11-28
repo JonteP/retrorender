@@ -16,7 +16,8 @@ States of an entry:
   pinned       added to the library; never removed automatically
 
 Sources are run by volunteers: one download at a time, a pause between requests, and lists
-are read again at most once per refresh_hours.
+are read again at most once per refresh_hours (a source can ask for longer: vgmrips.net is
+read weekly).
 
 Settings come from config.toml ([joshw]) and can be changed on the Settings page, which
 stores them in /meta/_settings.toml under [online].
@@ -35,7 +36,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from urllib.parse import unquote, urljoin
+from urllib.parse import unquote, urljoin, urlparse
 
 log = logging.getLogger("online")
 
@@ -57,6 +58,11 @@ CREATE TABLE IF NOT EXISTS remote (
     last_played REAL,
     seen        REAL,
     UNIQUE(source, system, name)
+);
+-- systems a source lists by itself (vgmrips.net has some 200, read from its site)
+CREATE TABLE IF NOT EXISTS remote_known (
+    source TEXT, system TEXT, ref TEXT, name TEXT, platform TEXT, packs INTEGER,
+    PRIMARY KEY (source, system)
 );
 CREATE TABLE IF NOT EXISTS remote_systems (
     source TEXT, system TEXT, refreshed REAL, count INTEGER, error TEXT,
@@ -155,7 +161,146 @@ class JoshwSource:
         return out
 
 
-SOURCES = {"joshw": JoshwSource}
+# --- vgmrips.net ---------------------------------------------------------------------------------
+# Console names as joshw and libretro use them, so a game is the same console everywhere.
+VGMRIPS_PLATFORMS = {
+    "mega drive": "Sega Mega Drive", "genesis": "Sega Mega Drive",
+    "nintendo entertainment system": "Nintendo NES", "nes": "Nintendo NES",
+    "family computer": "Nintendo NES", "famicom": "Nintendo NES",
+    "game boy": "Nintendo Game Boy", "game boy color": "Nintendo Game Boy",
+    "master system": "Sega Master System", "mark iii": "Sega Master System",
+    "game gear": "Sega Game Gear", "sega cd": "Sega Mega-CD", "mega-cd": "Sega Mega-CD",
+    "pc engine": "PC Engine", "turbografx-16": "PC Engine", "supergrafx": "PC Engine",
+    "pc engine cd": "PC Engine CD", "turbografx-cd": "PC Engine CD",
+    "msx": "MSX", "msx2": "MSX", "msx2+": "MSX", "msx turbo r": "MSX",
+    "pc-9801": "PC-98", "pc-9821": "PC-98", "fm towns": "FM Towns", "fm towns marty": "FM Towns",
+    "x68000": "Sharp X68000", "ibm pc": "PC",
+}
+
+
+def _text(fragment: str) -> str:
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+def _size_short(s: str) -> str:
+    """'848.96 KB' -> '848.96K', the form size_bytes reads."""
+    m = re.match(r"^\s*([0-9.]+)\s*([KMGT])?B?\s*$", s or "", re.I)
+    if not m:
+        return ""
+    v = float(m.group(1))
+    return f"{v:.0f}{(m.group(2) or '').upper()}" if v >= 10 else f"{v:.1f}{(m.group(2) or '').upper()}"
+
+
+def parse_vgmrips_systems(page: str) -> list[dict]:
+    """The systems page: [{ref: 'sega/mega-drive', name: 'Mega Drive', packs: 1234}]."""
+    out, seen = [], set()
+    blocks = re.split(r'<div class="system[ "]', page)[1:] or [page]
+    for b in blocks:
+        for m in re.finditer(r'<a [^>]*href="[^"]*/packs/system/([a-z0-9-]+/[a-z0-9-]+)/?"[^>]*>(.*?)</a>', b, re.S):
+            ref, name = m.group(1), _text(m.group(2))
+            if not name or ref in seen:
+                continue
+            seen.add(ref)
+            n = re.search(r'<span class="badge"[^>]*>\s*([0-9]+)', b)
+            out.append({"ref": ref, "name": name, "packs": int(n.group(1)) if n else 0})
+            break
+    return out
+
+
+def parse_vgmrips_packs(page: str) -> tuple[list[dict], int | None]:
+    """A list of packs (a system, search or latest page): (packs, total on all pages)."""
+    out = []
+    for b in re.split(r'<div class="result row"', page)[1:]:
+        link = None
+        for m in re.finditer(r'<a href="([^"#]*/packs/pack/([^"#/]+))">(.*?)</a>', b, re.S):
+            if _text(m.group(3)):
+                link = m
+                break
+        dl = re.search(r'<a class="download" href="([^"]+\.zip)"\s*>\s*<small>(.*?)</small>', b, re.S)
+        if not link or not dl:
+            continue
+        url = html.unescape(dl.group(1))
+        info = _text(dl.group(2))                       # "25 songs • 848.96 KB"
+        songs = re.match(r"([0-9]+)\s+songs?", info)
+        size = re.search(r"([0-9.]+\s*[KMGT]?B)\s*$", info)
+
+        def row(cls: str) -> list[str]:
+            r = re.search(rf'<tr class="{cls}">(.*?)</tr>', b, re.S)
+            return [_text(x) for x in re.findall(r'<a class="badge"[^>]*>(.*?)</a>', r.group(1), re.S)] if r else []
+        systems = re.findall(r'href="[^"]*/packs/system/([a-z0-9-]+/[a-z0-9-]+)"', b)
+        upd = re.search(r"updated\s+([0-9]{2})\.([0-9]{2})\.([0-9]{4})", b) or \
+            re.search(r"released\s+([0-9]{2})\.([0-9]{2})\.([0-9]{4})", b)
+        path = unquote(urlparse(url).path)
+        out.append({
+            "name": path.rsplit("/", 1)[-1], "url": url, "slug": link.group(2),
+            "title": _text(link.group(3)), "size": _size_short(size.group(1)) if size else "",
+            "songs": int(songs.group(1)) if songs else 0,
+            "modified": f"{upd.group(3)}-{upd.group(2)}-{upd.group(1)}" if upd else "",
+            "chips": row("chips"), "developer": ", ".join(row("developers")),
+            "publisher": ", ".join(row("publishers")), "composers": row("composers"),
+            "systems": systems, "arcade": path.startswith("/files/Arcade/"),
+        })
+    total = re.search(r"Packs\s+[0-9]+\s+to\s+[0-9]+\s+of\s+([0-9]+)\s+total", page)
+    return out, int(total.group(1)) if total else None
+
+
+class VgmripsSource:
+    """vgmrips.net: VGM rips of consoles, computers and arcade boards, one zip per pack.
+    It lists some 200 systems; each is read page by page (20 packs a page)."""
+    name = "vgmrips"
+    label = "VGMRips"
+    description = "VGM rips: Sega, NEC, MSX, PC-98, arcade boards and more, one pack per game"
+    base = "https://vgmrips.net"
+    refresh_hours = 24 * 7          # a small site: read each list once a week
+    dynamic = True                  # the systems come from the site
+
+    def __init__(self, cfg: dict):
+        vc = cfg.get("vgmrips", {})
+        self.base = str(vc.get("base_url", self.base)).rstrip("/")
+        self.known: dict[str, dict] = {}    # system key -> {ref, name, platform}, set by Online
+
+    @staticmethod
+    def key(ref: str) -> str:
+        """'sega/mega-drive' -> 'sega-mega-drive' (a folder name)."""
+        return ref.replace("/", "-")
+
+    @staticmethod
+    def platform_for(name: str) -> str:
+        return VGMRIPS_PLATFORMS.get(name.strip().lower(), name.strip())
+
+    def platform(self, system: str) -> str:
+        k = self.known.get(system)
+        return k["platform"] if k else system
+
+    @property
+    def platforms(self) -> dict:
+        return {s: k["name"] for s, k in sorted(self.known.items(), key=lambda x: x[1]["name"].lower())}
+
+    def list_systems(self, get) -> list[dict]:
+        out = []
+        for x in parse_vgmrips_systems(get(self.base + "/packs/systems/")):
+            out.append({**x, "system": self.key(x["ref"]), "platform": self.platform_for(x["name"])})
+        return out
+
+    def list_system(self, system: str, get) -> list[dict]:
+        ref = (self.known.get(system) or {}).get("ref") or system.replace("-", "/", 1)
+        out, seen = [], set()
+        for page in range(200):
+            packs, total = parse_vgmrips_packs(get(f"{self.base}/packs/system/{ref}?p={page}"))
+            new = [p for p in packs if p["name"] not in seen]
+            for p in new:
+                seen.add(p["name"])
+                out.append({"name": p["name"], "url": p["url"], "size": p["size"],
+                            "modified": p["modified"], "title": p["title"], "alt_title": "",
+                            "date": "", "developer": p["developer"], "publisher": p["publisher"],
+                            "tags": ",".join(p["chips"]), "artist": ", ".join(p["composers"]),
+                            "arcade": p["arcade"]})
+            if not new or (total is not None and len(out) >= total):
+                break
+        return out
+
+
+SOURCES = {"joshw": JoshwSource, "vgmrips": VgmripsSource}
 
 
 def safe_dirname(name: str) -> str:
@@ -175,10 +320,13 @@ class Online:
     def __init__(self, cfg: dict, catalog, library_root: Path, on_change, settings=None,
                  worker: bool = True):
         jc = cfg.get("joshw", {})
+        vc = cfg.get("vgmrips", {})
         self.cfg_defaults = {
             "temp_limit_gb": float(jc.get("temp_limit_gb", 20)),
             "sources": {"joshw": {"enabled": bool(jc.get("enabled", False)),
-                                  "systems": list(jc.get("systems", ["wii", "gcn", "nsf"]))}},
+                                  "systems": list(jc.get("systems", ["wii", "gcn", "nsf"]))},
+                        "vgmrips": {"enabled": bool(vc.get("enabled", False)),
+                                    "systems": list(vc.get("systems", []))}},
         }
         self.refresh_hours = float(jc.get("refresh_hours", 24))
         self.delay = float(jc.get("delay_s", 2))
@@ -200,10 +348,14 @@ class Online:
         if self.cat.enabled:
             with self.cat._lock:
                 self.cat.db.executescript(SCHEMA)
+                cols = {r[1] for r in self.cat.db.execute("PRAGMA table_info(remote)")}
+                if "artist" not in cols:            # added with vgmrips (composers)
+                    self.cat.db.execute("ALTER TABLE remote ADD COLUMN artist TEXT")
                 # downloads that were queued or running when the app stopped start over
                 self.cat.db.execute("UPDATE remote SET state='remote', error=NULL"
                                     " WHERE state IN ('queued', 'downloading')")
                 self.cat.db.commit()
+            self._load_known()
             if worker:
                 threading.Thread(target=self._worker, daemon=True, name="online").start()
 
@@ -298,13 +450,57 @@ class Online:
         self._wake.set()
 
     def refresh_all(self, force: bool = False):
+        conf = self.conf()["sources"]
+        for name, src in self.sources.items():
+            if getattr(src, "dynamic", False) and conf[name]["enabled"]:
+                self.jobs.put(("known", name, "", force))
         for source, system in self.active():
             self.refresh(source, system, force)
+
+    # --- systems a source lists itself -------------------------------------------------------
+    def _load_known(self):
+        rows = self._qa("SELECT source, system, ref, name, platform FROM remote_known")
+        for name, src in self.sources.items():
+            if getattr(src, "dynamic", False):
+                src.known = {r[1]: {"ref": r[2], "name": r[3], "platform": r[4]}
+                             for r in rows if r[0] == name}
+
+    def _refresh_known(self, source: str, force: bool):
+        src = self.sources[source]
+        row = self._q1("SELECT refreshed FROM remote_systems WHERE source=? AND system=''", (source,))
+        hours = getattr(src, "refresh_hours", self.refresh_hours)
+        if src.known and row and row[0] and not force and time.time() - row[0] < hours * 3600:
+            return
+        self._note(f"reading the {src.label} systems")
+        try:
+            systems = src.list_systems(self._get)
+        except Exception as e:      # noqa: BLE001
+            self._note(f"{src.label}: systems list failed: {e}")
+            self._exec("INSERT INTO remote_systems VALUES (?, '', NULL, NULL, ?)"
+                       " ON CONFLICT(source, system) DO UPDATE SET error=excluded.error",
+                       (source, str(e)[:300]))
+            return
+        if not systems:
+            self._note(f"{src.label}: the systems page had no systems (has the site changed?)")
+            return
+        with self.cat._lock:
+            for x in systems:
+                # keep a platform learnt from the packs (arcade boards) over the name's
+                self.cat.db.execute(
+                    "INSERT INTO remote_known VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source, system)"
+                    " DO UPDATE SET ref=excluded.ref, name=excluded.name, packs=excluded.packs",
+                    (source, x["system"], x["ref"], x["name"], x["platform"], x["packs"]))
+            self.cat.db.execute("INSERT OR REPLACE INTO remote_systems VALUES (?, '', ?, ?, NULL)",
+                                (source, time.time(), len(systems)))
+            self.cat.db.commit()
+        self._load_known()
+        self._note(f"{src.label}: {len(systems)} systems")
 
     def _refresh(self, source: str, system: str, force: bool):
         row = self._q1("SELECT refreshed FROM remote_systems WHERE source=? AND system=?",
                        (source, system))
-        if row and row[0] and not force and time.time() - row[0] < self.refresh_hours * 3600:
+        hours = getattr(self.sources[source], "refresh_hours", self.refresh_hours)
+        if row and row[0] and not force and time.time() - row[0] < hours * 3600:
             return
         self._note(f"reading the {source} {system} list")
         try:
@@ -321,15 +517,33 @@ class Online:
             self._note(f"{system}: list failed: {e}")
             return
         now = time.time()
+        src = self.sources[source]
+        if getattr(src, "dynamic", False):
+            # a pack listed under two systems (Mega Drive and Genesis) is shown once: under
+            # the switched-on system that listed it first
+            others = [s for n, s in self.active() if n == source and s != system]
+            if others:
+                taken = {r[0] for r in self._qa(
+                    f"SELECT name FROM remote WHERE source=? AND system IN ({','.join('?' * len(others))})",
+                    (source, *others))}
+                entries = [e for e in entries if e["name"] not in taken]
+            # arcade boards: vgmrips keeps their packs under files/Arcade/
+            if entries and sum(e.get("arcade", False) for e in entries) * 2 > len(entries):
+                self._exec("UPDATE remote_known SET platform='Arcade' WHERE source=? AND system=?",
+                           (source, system))
+                self._load_known()
         rows = [(source, system, e["name"], e["url"], e["size"], e["modified"], e["title"],
-                 e["alt_title"], e["date"], e["developer"], e["publisher"], e["tags"], now)
+                 e["alt_title"], e["date"], e["developer"], e["publisher"], e["tags"],
+                 e.get("artist", ""), now)
                 for e in entries]
         with self.cat._lock:
             self.cat.db.executemany(
                 "INSERT INTO remote (source, system, name, url, size, modified, title, alt_title,"
-                " date, developer, publisher, tags, seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " date, developer, publisher, tags, artist, seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(source, system, name) DO UPDATE SET url=excluded.url,"
-                " size=excluded.size, modified=excluded.modified, seen=excluded.seen", rows)
+                " size=excluded.size, modified=excluded.modified, developer=excluded.developer,"
+                " publisher=excluded.publisher, tags=excluded.tags, artist=excluded.artist,"
+                " seen=excluded.seen", rows)
             # entries that disappeared upstream and were never downloaded
             self.cat.db.execute("DELETE FROM remote WHERE source=? AND system=? AND seen<?"
                                 " AND state='remote'", (source, system, now - 1))
@@ -515,7 +729,10 @@ class Online:
                 except queue.Empty:
                     break
                 try:
-                    self._refresh(job[1], job[2], job[3])
+                    if job[0] == "known":
+                        self._refresh_known(job[1], job[3])
+                    else:
+                        self._refresh(job[1], job[2], job[3])
                 except Exception:       # noqa: BLE001
                     log.exception("list read failed: %s", job)
                 self._run_fetches()
@@ -526,7 +743,8 @@ class Online:
 
     # --- queries ----------------------------------------------------------------------------------
     COLS = ("id", "source", "system", "name", "url", "size", "modified", "title", "alt_title",
-            "date", "developer", "publisher", "tags", "state", "local_dir", "error", "last_played")
+            "date", "developer", "publisher", "tags", "state", "local_dir", "error", "last_played",
+            "artist")
 
     def get(self, rid: int) -> dict | None:
         r = self._q1(f"SELECT {', '.join(self.COLS)} FROM remote WHERE id=?", (rid,))
@@ -565,8 +783,9 @@ class Online:
             else:
                 where.append("substr(date, 1, 4) = ?"); args.append(year[:4])
         for word in q.split():
-            where.append("(title LIKE ? OR alt_title LIKE ? OR developer LIKE ? OR publisher LIKE ?)")
-            args += [f"%{word}%"] * 4
+            where.append("(title LIKE ? OR alt_title LIKE ? OR developer LIKE ? OR publisher LIKE ?"
+                         " OR artist LIKE ?)")
+            args += [f"%{word}%"] * 5
         w = " AND ".join(where)
         total = self._q1(f"SELECT count(*) FROM remote WHERE {w}", tuple(args))[0]
         rows = self._qa(f"SELECT {', '.join(self.COLS)} FROM remote WHERE {w}"
@@ -618,7 +837,11 @@ class Online:
     def describe_sources(self) -> dict:
         conf = self.conf()
         return {name: {"label": src.label, "description": src.description,
-                       "known": src.platforms, **conf["sources"][name],
+                       "known": src.platforms, "dynamic": getattr(src, "dynamic", False),
+                       "known_error": (self._q1("SELECT error FROM remote_systems WHERE source=?"
+                                                " AND system=''", (name,)) or [None])[0]
+                       if getattr(src, "dynamic", False) and self.cat.enabled else None,
+                       **conf["sources"][name],
                        "unplayable": {s: list(src.FORMATS[s]) for s in getattr(src, "FORMATS", {})
                                       if not self.playable(s, name)}}
                 for name, src in self.sources.items()}

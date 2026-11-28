@@ -1030,7 +1030,8 @@ function onlineCard(a) {
       <span class="cloud" title="In an online library (${esc(a.online.source)})">☁</span>
       ${a.unplayable ? "" : `<button class="cplay" data-online="${a.online.id}" title="Download and play">▶</button>`}</div>
     <div class="t">${esc(a.name)}</div>
-    <div class="s">${esc([a.developer, a.publisher].filter((x, i, l) => x && l.indexOf(x) === i).join(" · "))}</div>
+    <div class="s">${esc(a.artists && a.artists.length ? a.artists.map((x) => x.name).join(", ")
+      : [a.developer, a.publisher].filter((x, i, l) => x && l.indexOf(x) === i).join(" · "))}</div>
     <div class="s">${esc(a.platform)}${a.year ? " · " + a.year : ""}${a.size ? " · " + esc(a.size) : ""}${
       st === "queued" || st === "downloading" ? " · downloading…" : st === "error" ? " · failed" : ""}</div>
     ${a.unplayable ? `<div class="s" style="color:var(--warn)" title="No engine here plays ${esc(a.unplayable.join(", "))} yet">can't play ${esc(a.unplayable.join(", "))} yet</div>` : ""}</a>`;
@@ -1128,7 +1129,8 @@ async function viewOnline(v, rid) {
         <p class="muted" style="margin:0"><a class="link" href="#/library?platform=${encodeURIComponent(r.platform)}">${esc(r.platform)}</a>${r.year ? ` · ${r.year}` : ""} · ☁ ${esc(r.online.source)}</p>
         <h1 style="font-size:28px">${esc(r.title)}</h1>
         ${r.alt_title ? `<p class="muted">${esc(r.alt_title)}</p>` : ""}
-        <p>${esc([r.developer, r.publisher].filter((x, i, l) => x && l.indexOf(x) === i).join(" · "))}</p>
+        ${r.artists && r.artists.length ? `<p>${esc(r.artists.map((x) => x.name).join(", "))}</p>` : ""}
+        <p class="muted">${esc([r.developer, r.publisher].filter((x, i, l) => x && l.indexOf(x) === i).join(" · "))}</p>
         <div class="chips"><span class="chip">${esc(r.size || "?")}</span>${r.tags ? r.tags.split(",").map((t) => `<span class="chip">${esc(t)}</span>`).join("") : ""}</div>
         ${r.unplayable ? `<div class="warnbox" style="margin-top:14px">No engine in retrorender plays
           <span class="mono">${esc(r.unplayable.join(", "))}</span> yet${st === "temporary" || st === "pinned" ? ", so the download gives no album." : "."}</div>` : ""}
@@ -1570,18 +1572,34 @@ function settingsOnline(s) {
     return by;
   };
   let by = stat(s.online.status);
+  const sysFilter = {};                 // a source with many systems (VGMRips) gets a filter field
   const draw = () => {
-    $("#osrc").innerHTML = Object.entries(src).map(([k, c]) => `<div class="srclist"><li style="flex-wrap:wrap">
+    $("#osrc").innerHTML = Object.entries(src).map(([k, c]) => {
+      const many = Object.keys(c.known).length > 40, f = (sysFilter[k] || "").toLowerCase();
+      const shown = Object.entries(c.known).filter(([sys, name]) => !f || name.toLowerCase().includes(f) || c.systems.includes(sys));
+      return `<div class="srclist"><li style="flex-wrap:wrap">
       <input type="checkbox" data-oen="${k}" ${c.enabled ? "checked" : ""}>
       <span class="grow"><b>${esc(c.label)}</b><div class="muted">${esc(c.description)}</div></span>
+      ${c.dynamic && !Object.keys(c.known).length ? `<div class="muted" style="flex-basis:100%;margin-top:8px">${
+        !c.enabled ? "Switch it on to read its list of systems."
+          : c.known_error ? "Could not read the list of systems: " + esc(c.known_error) + ". It is tried again within the hour."
+          : "Reading the list of systems from the site…"}</div>` : ""}
+      ${many ? `<div style="flex-basis:100%;margin-top:8px"><input type="search" data-ofilter="${k}" placeholder="Filter ${Object.keys(c.known).length} systems (ticked ones stay)" value="${esc(sysFilter[k] || "")}" style="max-width:320px"></div>` : ""}
       <div style="flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px 12px;margin-top:8px">
-        ${Object.entries(c.known).map(([sys, name]) => {
+        ${shown.map(([sys, name]) => {
           const x = by[k + "/" + sys];
           const info = x ? (x.error ? " · list failed" : x.refreshed ? ` · ${x.listed}` : " · not read yet") : "";
           const np = c.unplayable[sys];
           return `<label title="${esc(np ? "No engine here plays " + np.join(", ") + " yet" : x && x.error ? x.error : sys)}" ${np ? 'style="opacity:.55"' : ""}><input type="checkbox" data-osys="${k}/${sys}" ${c.systems.includes(sys) ? "checked" : ""}> ${esc(name)}<span class="muted">${np ? " · no player yet" : info}</span></label>`;
-        }).join("")}</div></li></div>`).join("");
-    $("#osrc").querySelectorAll("[data-oen]").forEach((b) => (b.onchange = () => { src[b.dataset.oen].enabled = b.checked; saveOnline(); }));
+        }).join("")}</div></li></div>`;
+    }).join("");
+    $("#osrc").querySelectorAll("[data-ofilter]").forEach((i) => (i.oninput = () => {
+      sysFilter[i.dataset.ofilter] = i.value;
+      draw();
+      const again = $(`[data-ofilter="${i.dataset.ofilter}"]`);
+      again.focus(); again.setSelectionRange(again.value.length, again.value.length);
+    }));
+    $("#osrc").querySelectorAll("[data-oen]").forEach((b) => (b.onchange = () => { src[b.dataset.oen].enabled = b.checked; saveOnline(); draw(); }));
     $("#osrc").querySelectorAll("[data-osys]").forEach((b) => (b.onchange = () => {
       const [k, sys] = b.dataset.osys.split("/");
       const on = src[k].systems;
@@ -1629,6 +1647,14 @@ function settingsOnline(s) {
   const opoll = setInterval(async () => {
     if (!document.body.contains($("#ostatus"))) return clearInterval(opoll);
     try { show(await api("online/status")); } catch (e) { /* later */ }
+    // a switched-on source still reading its systems: pick them up when they are there
+    if (Object.values(src).some((c) => c.dynamic && c.enabled && !Object.keys(c.known).length)) {
+      try {
+        const fresh = (await api("settings")).online.sources;
+        for (const [k, c] of Object.entries(fresh)) if (src[k] && c.dynamic) Object.assign(src[k], { known: c.known, known_error: c.known_error });
+        if (!document.activeElement || !document.activeElement.matches("[data-ofilter]")) draw();
+      } catch (e) { /* later */ }
+    }
   }, 4000);
   let onTimer = null, added = false;
   const saveOnline = (newSystem = null) => {
