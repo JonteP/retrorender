@@ -6,6 +6,8 @@ SMGCommunity/Petari):
   (seq.py, banks.py)
 - JAudio 1 (Wind Waker): sequences packed in a RARC archive (JaiSeqs.arc) + JaiInit.aaf
   with banks, samples in Banks/*.aw (seq1.py, banks1.py, rarc.py)
+- JAudio 1 (Super Mario Sunshine): sequences in a raw Seqs/sequence.arc, indexed by a BARC
+  chunk in mSound.aaf (shipped inside /data/nintendo.arc)
 render.py mixes the voices for both. The bank file is looked up next to the sequence, in
 the parent folder and in sibling folders such as "Waves".
 """
@@ -30,12 +32,38 @@ except ImportError:          # pragma: no cover
 _bank_lock = threading.Lock()
 
 
+def _iglob(d: Path, name: str) -> Optional[Path]:
+    """A file in d whose name matches without regard to case."""
+    if not d.is_dir():
+        return None
+    low = name.lower()
+    return next((c for c in sorted(d.iterdir()) if c.name.lower() == low and c.is_file()), None)
+
+
+def _aw_dir(bankfile: Path, seq: Path) -> Path:
+    """Banks/ with the .aw wave archives: next to the init file, else next to the
+    sequence's folder (Sunshine keeps mSound.aaf in /data/nintendo.arc, away from AudioRes)."""
+    for d in (bankfile.parent, seq.parent, seq.parent.parent):
+        hit = next((c for c in d.iterdir() if c.is_dir() and c.name.lower() == "banks"), None) \
+            if d.is_dir() else None
+        if hit:
+            return hit
+    return bankfile.parent / "Banks"
+
+
 @lru_cache(maxsize=4)
-def _bankset(bankfile: str):
+def _bankset(bankfile: str, aw_dir: str = ""):
     p = Path(bankfile)
+    aw = Path(aw_dir) if aw_dir else None
     if p.suffix.lower() == ".aaf":
         from .banks1 import BankSet1
-        return BankSet1(p)
+        return BankSet1(p, aw)
+    if p.suffix.lower() == ".arc":                  # Sunshine: mSound.aaf inside nintendo.arc
+        from .banks1 import BankSet1
+        from .rarc import read_rarc
+        files = read_rarc(p.read_bytes())
+        aaf = next(d for n, d in files.items() if n.lower().rsplit("/", 1)[-1] == "msound.aaf")
+        return BankSet1(aaf, aw or p.parent / "Banks")
     from .banks import BankSet
     return BankSet(p)
 
@@ -49,8 +77,9 @@ def _archive(path: str, mtime: float):
 
 
 def find_banks(seq: Path) -> Optional[Path]:
-    """The bank file for a sequence (.baa, or JaiInit.aaf for JAudio 1): same folder,
-    parent, or a sibling folder."""
+    """The bank file for a sequence (.baa, or JaiInit.aaf / mSound.aaf for JAudio 1): same
+    folder, parent, or a sibling folder. Super Mario Sunshine keeps mSound.aaf inside
+    /data/nintendo.arc, which is also accepted (next to AudioRes or in a data/ folder)."""
     seen = []
     for d in (seq.parent, seq.parent.parent):
         seen.append(d)
@@ -61,7 +90,18 @@ def find_banks(seq: Path) -> Optional[Path]:
             hits = sorted(d.glob(pattern)) if d.is_dir() else []
             if hits:
                 return hits[0]
+    for d in (seq.parent, seq.parent.parent, seq.parent.parent.parent):
+        for sub in (d, _iglob_dir(d, "data")):
+            hit = _iglob(sub, "nintendo.arc") if sub else None
+            if hit and hit != seq:
+                return hit
     return None
+
+
+def _iglob_dir(d: Path, name: str) -> Optional[Path]:
+    if not d.is_dir():
+        return None
+    return next((c for c in d.iterdir() if c.is_dir() and c.name.lower() == name), None)
 
 
 find_baa = find_banks
@@ -120,16 +160,37 @@ class JAudioEngine(Engine):
     def _banks(self, path: Path):
         bankfile = find_banks(path)
         if bankfile is None:
-            raise EngineError("no instrument banks (.baa or JaiInit.aaf) found near the sequence")
+            raise EngineError("no instrument banks (.baa, JaiInit.aaf, mSound.aaf or nintendo.arc) found near the sequence")
+        v1 = bankfile.suffix.lower() in (".aaf", ".arc")
         with _bank_lock:
-            return _bankset(str(bankfile)), (1 if bankfile.suffix.lower() == ".aaf" else 2)
+            return _bankset(str(bankfile), str(_aw_dir(bankfile, path)) if v1 else ""), (1 if v1 else 2)
+
+    def _barc(self, path: Path):
+        """Sunshine: Seqs/sequence.arc is a raw blob, indexed by the BARC chunk in mSound.aaf.
+        [(index, name, data)], sound-effect programs (se.*) left out."""
+        try:
+            banks, _ = self._banks(path)
+        except Exception as e:
+            log.debug("%s: %s", path, e)
+            return []
+        barc = getattr(banks, "barc", None)
+        if not barc or barc[0].lower() != path.name.lower():
+            return []
+        raw = path.read_bytes()
+        return [(i, n, raw[o:o + n_])
+                for i, (n, o, n_) in enumerate(barc[1])
+                if not n.lower().startswith("se.") and o + n_ <= len(raw)]
 
     def _sequences(self, path: Path):
         """[(index, name, data)] for a .bms or a sequence archive."""
         if path.suffix.lower() == ".arc":
-            if path.read_bytes()[:4] != b"RARC":
+            with open(path, "rb") as fh:
+                magic = fh.read(4)
+            if magic == b"RARC":
+                return [(i, n, d) for i, (n, d) in enumerate(_archive(str(path), path.stat().st_mtime))]
+            if magic in (b"Yaz0",):                 # e.g. nintendo.arc: not a sequence archive
                 return []
-            return [(i, n, d) for i, (n, d) in enumerate(_archive(str(path), path.stat().st_mtime))]
+            return self._barc(path)
         return [(0, path.name, path.read_bytes())]
 
     def probe(self, path: Path) -> list[TrackInfo]:
