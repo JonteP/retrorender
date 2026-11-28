@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import threading
 import tomllib
 from pathlib import Path
@@ -158,7 +159,8 @@ class Settings:
         for name, sc in (c.get("sources") or {}).items():
             if not isinstance(sc, dict) or not isinstance(sc.get("enabled", False), bool):
                 raise ValueError(f"source {name}: enabled must be true or false")
-            if not all(isinstance(x, str) and x.isalnum() for x in sc.get("systems", [])):
+            if not all(isinstance(x, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", x, re.I)
+                       for x in sc.get("systems", [])):
                 raise ValueError(f"source {name}: systems must be a list of names")
 
     @staticmethod

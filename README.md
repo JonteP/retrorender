@@ -277,12 +277,17 @@ album.toml (album, spår) → URL-parametrar; sist vinner.
 ## Onlinebibliotek
 
 Onlinebibliotek slås på under **Settings → Online libraries**: vilka källor och vilka
-konsoler, och hur stor cachen får bli. Första källan är **joshw.info** (konsolspel från
-Nintendo, Sega, Sony med flera, ett arkiv per spel); fler kommer.
+konsoler, och hur stor cachen får bli. Källor:
+
+- **joshw.info**: konsolspel från Nintendo, Sega, Sony med flera, ett arkiv per spel.
+- **VGMRips** (vgmrips.net): VGM-rippar av Sega, NEC, MSX, PC-98, arkadkort med mera, ett
+  paket per spel, med kompositör och ljudchip. Listan över system (ett par hundra) läses
+  från sidan när källan slås på; system med samma spel (Mega Drive och Genesis) visar varje
+  paket en gång. Arkadkort hamnar under konsolen "Arcade". Listorna läses om en gång i veckan.
 
 - **Biblioteket:** "Local + online" (bredvid sorteringen) visar det som finns online bland
   de lokala albumen, med ☁ och omslag från libretro-thumbnails när namnet matchar. Filtren
-  (konsol, år, sök) gäller båda; kompositör och ljudchip finns bara för nedladdade album.
+  (konsol, år, sök) gäller båda; sökningen hittar också kompositörer i VGMRips-paket.
 - **▶ / Download and play:** laddar ned spelet till cachen, packar upp, indexerar och
   spelar. Små arkiv går på sekunder, GameCube/Wii-spel på 100–200 MB tar en stund.
 - **Cachen** rensas automatiskt när den är större än gränsen, minst nyligen spelade först.
@@ -333,6 +338,7 @@ python3 tests/test_outputs.py
 python3 tests/test_updates.py
 python3 tests/test_library.py
 python3 tests/test_online.py
+python3 tests/test_vgmrips.py
 python3 tests/test_xsf.py
 ```
 
