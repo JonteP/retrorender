@@ -61,6 +61,13 @@ SITE = {
 }
 
 systems = parse_vgmrips_systems(SITE[f"{B}/packs/systems/"])
+# the count in a link of its own before the name, the name only as the icon's alt: still found
+odd = parse_vgmrips_systems(
+    f'<div class="system"><a href="{B}/packs/system/nec/pc-9801"><span class="badge">12 packs</span></a>'
+    f'<a href="{B}/packs/system/nec/pc-9801">PC-9801</a></div>'
+    f'<div class="system"><a href="{B}/packs/system/sega/pico"><img src="x.png" alt="Pico"></a>'
+    f'<a href="{B}/packs/system/sega/pico">1 pack</a></div>')
+assert [(x["name"], x["packs"]) for x in odd] == [("PC-9801", 12), ("Pico", 1)], odd
 assert [(x["ref"], x["name"], x["packs"]) for x in systems] == \
     [("sega/mega-drive", "Mega Drive", 2), ("sega/genesis", "Genesis", 2), ("capcom/cp-system", "CP System", 1)], systems
 packs, total = parse_vgmrips_packs(SITE[f"{B}/packs/system/sega/genesis?p=0"])
