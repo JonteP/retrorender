@@ -85,3 +85,55 @@ import struct  # noqa: E402
 arc = read_rarc(rarc([(b"song.bms", ww), (b"jingle.bms", b"\xff")]))
 assert arc == {"song.bms": ww, "jingle.bms": b"\xff"}, list(arc)
 print("ok: jaudio 1")
+
+# --- Yaz0: literals plus an overlapping back-reference ---
+from engines.jaudio.rarc import yaz0, read_barc  # noqa: E402
+# flags 0b11000000: 'a', 'b', then run of 6 from distance 2 -> "abababab"
+z = b"Yaz0" + struct.pack(">I", 8) + b"\0" * 8 + bytes([0xC0]) + b"ab" + bytes([0x40, 0x01])
+assert yaz0(z) == b"abababab", yaz0(z)
+
+
+def yaz0_literal(d):
+    out = bytearray(b"Yaz0" + struct.pack(">I", len(d)) + b"\0" * 8)
+    for i in range(0, len(d), 8):
+        out += b"\xff" + d[i:i + 8]
+    return bytes(out)
+
+
+# --- Super Mario Sunshine layout: mSound.aaf (in a Yaz0 nintendo.arc) indexes Seqs/sequence.arc ---
+import tempfile  # noqa: E402
+from engines.jaudio import JAudioEngine  # noqa: E402
+
+
+def barc(archive, entries):
+    out = b"BARC----" + struct.pack(">II", 0, len(entries)) + archive.ljust(16, b"\0")
+    for name, off, size in entries:
+        out += name.ljust(14, b"\0") + struct.pack(">HIIII", 0, 0, 0, off, size)
+    return out
+
+
+raw = b"\xff" * 16 + ww + ww        # se.scom (silence), then two songs
+idx = barc(b"sequence.arc", [(b"se.scom", 0, 16), (b"k_bianco.com", 16, len(ww)),
+                             (b"t_title.com", 16 + len(ww), len(ww))])
+assert read_barc(idx) == ("sequence.arc", [("se.scom", 0, 16), ("k_bianco.com", 16, len(ww)),
+                                          ("t_title.com", 16 + len(ww), len(ww))])
+aaf = struct.pack(">IIII", 4, 0x20, len(idx), 0) + struct.pack(">I", 0) + b"\0" * 12 + idx
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "AudioRes" / "Seqs").mkdir(parents=True)
+    (root / "AudioRes" / "Banks").mkdir()
+    (root / "data").mkdir()
+    seqarc = root / "AudioRes" / "Seqs" / "sequence.arc"
+    seqarc.write_bytes(raw)
+    eng = JAudioEngine()
+    assert eng.probe(seqarc) == []                  # no mSound.aaf anywhere yet
+    nin = root / "data" / "nintendo.arc"
+    nin.write_bytes(yaz0_literal(rarc([(b"mSound.aaf", aaf), (b"font.bfn", b"x")])))
+    from engines.jaudio import _bankset  # noqa: E402
+    _bankset.cache_clear()
+    tracks = eng.probe(seqarc)
+    assert [(t.index, t.title) for t in tracks] == [(1, "k_bianco"), (2, "t_title")], tracks
+    assert tracks[0].loop_s and abs(tracks[0].loop_s - 2.0) < 0.05, tracks[0]
+    assert eng.probe(nin) == []                     # nintendo.arc itself is no album
+print("ok: sunshine")

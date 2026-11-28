@@ -130,6 +130,16 @@ def parse_ibnk(d: bytes, base: int) -> Tuple[int, dict]:
     return gid, insts
 
 
+def _aw_path(aw_dir: Path, name: str) -> str:
+    """The wave archive file, matching the name without regard to case (rips from a disc
+    image do not always keep it)."""
+    p = aw_dir / name
+    if not p.exists() and aw_dir.is_dir():
+        low = name.lower()
+        p = next((c for c in aw_dir.iterdir() if c.name.lower() == low), p)
+    return str(p)
+
+
 def parse_wsys(d: bytes, base: int, aw_dir: Path) -> dict:
     waves = {}
     winf = base + u32(d, base + 0x10)
@@ -146,7 +156,7 @@ def parse_wsys(d: bytes, base: int, aw_dir: Path) -> dict:
             fmt, bk = d[w + 1], d[w + 2]
             rate = f32(d, w + 4)
             st, ln, lf, ls, le, cnt = struct.unpack_from(">IIIIII", d, w + 8)
-            waves[wid] = Wave(wid, fmt, bk, rate, st, ln, lf != 0, ls, le, cnt, str(aw_dir / name))
+            waves[wid] = Wave(wid, fmt, bk, rate, st, ln, lf != 0, ls, le, cnt, _aw_path(aw_dir, name))
     return waves
 
 

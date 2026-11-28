@@ -99,11 +99,16 @@ def parse_fx_scene(d: bytes, base: int, scene: int = 0):
 
 
 class BankSet1:
-    """JaiInit.aaf: bank virtual id (as used by sequences) -> (insts, waves)."""
+    """JaiInit.aaf / mSound.aaf: bank virtual id (as used by sequences) -> (insts, waves).
+    Sunshine's mSound.aaf also carries a BARC index of the sequences (self.barc)."""
 
-    def __init__(self, aaf: Path, aw_dir: Optional[Path] = None):
-        d = aaf.read_bytes()
-        aw_dir = aw_dir or aaf.parent / "Banks"
+    def __init__(self, aaf, aw_dir: Optional[Path] = None):
+        if isinstance(aaf, (bytes, bytearray)):
+            d = bytes(aaf)
+        else:
+            d = aaf.read_bytes()
+            aw_dir = aw_dir or aaf.parent / "Banks"
+        self.barc = None
         o, bnk, ws, fx_off = 0, [], [], None
         while True:
             t = u32(d, o); o += 4
@@ -117,6 +122,9 @@ class BankSet1:
             else:
                 if t == 7:
                     fx_off = u32(d, o)
+                elif t == 4 and d[u32(d, o):u32(d, o) + 4] == b"BARC":
+                    from .rarc import read_barc
+                    self.barc = read_barc(d[u32(d, o):])
                 o += 12
         wsys = [parse_wsys(d, off, aw_dir) for off, _, _ in ws]
         self.fx = parse_fx_scene(d, fx_off) if fx_off else None
