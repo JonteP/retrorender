@@ -98,6 +98,24 @@ def find_banks(seq: Path) -> Optional[Path]:
     return None
 
 
+def _dir_stamp(seq: Path) -> tuple:
+    """mtimes of the folders find_banks looks in, so a cached answer goes stale when a
+    bank file is added (Galaxy has hundreds of sequences in one folder)."""
+    out = []
+    for d in (seq.parent, seq.parent.parent, seq.parent.parent.parent):
+        for sub in (d, _iglob_dir(d, "data")):
+            try:
+                out.append(sub.stat().st_mtime_ns if sub else 0)
+            except OSError:
+                out.append(0)
+    return tuple(out)
+
+
+@lru_cache(maxsize=256)
+def _find_banks_cached(folder: str, stamp: tuple) -> Optional[Path]:
+    return find_banks(Path(folder) / "_")
+
+
 def _iglob_dir(d: Path, name: str) -> Optional[Path]:
     if not d.is_dir():
         return None
@@ -149,6 +167,12 @@ class JAudioEngine(Engine):
             return []
         _, version = self._banks(path)
         return track_names(data, version=version)
+
+    probe_version = 2               # Sunshine sequence.arc (was reported empty before v0.22)
+
+    def probe_deps(self, path: Path) -> list:
+        b = _find_banks_cached(str(path.parent), _dir_stamp(path))
+        return [b] if b else []
 
     def __init__(self, sample_rate: int = 44100, fx_send: float = 0.35):
         self.sample_rate = sample_rate

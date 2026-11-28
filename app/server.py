@@ -44,7 +44,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.22.0"
+VERSION = "0.22.1"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -71,6 +71,16 @@ def _probe(path: str, mtime: float, size: int):
     # an engine that changes what probe() reports bumps probe_version, so the stored
     # results of the older version are measured again
     key = eng.name if getattr(eng, "probe_version", 1) == 1 else f"{eng.name}@{eng.probe_version}"
+    try:
+        deps = eng.probe_deps(P)
+    except Exception:
+        deps = []
+    if deps:
+        # files the result depends on (banks next to a sequence): adding or changing one
+        # gives a new key, so the file is measured again
+        import hashlib
+        stamp = "|".join(f"{d}:{d.stat().st_mtime_ns}:{d.stat().st_size}" for d in deps)
+        key += "#" + hashlib.sha1(stamp.encode()).hexdigest()[:12]
     tracks = CAT.get_probe(rel, size, mtime, key) if rel else None
     if tracks is None:
         tracks = eng.probe(P)
