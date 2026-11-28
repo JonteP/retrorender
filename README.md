@@ -96,8 +96,9 @@ Versionen syns i webbgränssnittet (uppe till höger, och Overview → Build) oc
 versionsnummer plus commit. Commit ska stämma med senaste commit på `main` (sju första
 tecknen). Visar den ett äldre värde är bygget inte klart än; vänta och starta om igen.
 
-När GitHub har byggt en nyare image än den som körs visas **Update ready** uppe till höger i
-webbgränssnittet (kollas var femte minut, `[updates]` i config.toml). Starta då om appen.
+Medan GitHub bygger en nyare image visas **Update building…** uppe till höger i
+webbgränssnittet, och **Update ready** när den är klar (kollas varje minut, `[updates]` i
+config.toml). Starta om appen först vid Update ready.
 
 ## Webbgränssnittet
 
