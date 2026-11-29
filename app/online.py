@@ -123,7 +123,7 @@ class JoshwSource:
     name = "joshw"
     label = "joshw.info"
     description = "Rips of console game music: Nintendo, Sega, Sony and more, one archive per game"
-    # the subdomains listed on joshw.info's front page (and switch, which is not listed)
+    # joshw.info's subdomains (the front page does not list them all)
     SYSTEMS = {
         "nsf": "Nintendo NES", "spc": "Super Nintendo", "usf": "Nintendo 64",
         "gcn": "Nintendo GameCube", "wii": "Nintendo Wii", "wiiu": "Nintendo Wii U",
@@ -134,8 +134,11 @@ class JoshwSource:
         "psf": "PlayStation", "psf2": "PlayStation 2", "psf3": "PlayStation 3",
         "psp": "PlayStation Portable", "vita": "PlayStation Vita",
         "xbox": "Microsoft Xbox", "x360": "Microsoft Xbox 360", "3do": "3DO",
-        "wsr": "WonderSwan", "kss": "MSX", "s98": "PC-98", "pc": "PC", "fmtowns": "FM Towns",
-        "hoot": "Hoot",
+        "wsr": "WonderSwan", "kss": "MSX / Master System", "s98": "PC-98", "pc": "PC",
+        "fmtowns": "FM Towns", "hoot": "Hoot (arcade and computers)", "mobile": "Mobile",
+        "j2me": "Java ME phones", "gizmondo": "Gizmondo", "amiga": "Commodore Amiga",
+        "atari_st": "Atari ST", "psf4": "PlayStation 4", "psf5": "PlayStation 5",
+        "xone": "Microsoft Xbox One", "other": "Other",
     }
     # systems saved under an old name in the settings
     RENAMED = {"3ds": "3sf"}
