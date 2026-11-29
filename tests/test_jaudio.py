@@ -141,17 +141,24 @@ with tempfile.TemporaryDirectory() as tmp:
 # --- Sunshine Yoshi drums: track 15 of music marked in the sound table stays muted ---
 from engines.jaudio.render import track_names  # noqa: E402
 from engines.jaudio.banks1 import parse_seq_swbits, YOSHI_PERCUSSION  # noqa: E402
-yoshi = bytes([0xFD, 0x00, 0x78, 0xC1, 0x0F, 0, 0, 0x0F, 0x3C, 0x08, 0x64, 0x64, 0x30, 0xFF, 0xFF,
-               0x40, 0x08, 0x64, 0x64, 0x30, 0xFF])     # root note + child 15 note
+def with15(prog):
+    """root note + child track 15 (program `prog`) note"""
+    return bytes([0xFD, 0x00, 0x78, 0xC1, 0x0F, 0, 0, 0x0F, 0x3C, 0x08, 0x64, 0x64, 0x30, 0xFF, 0xFF,
+                  0xA4, 0x21, prog, 0x40, 0x08, 0x64, 0x64, 0x30, 0xFF])
+
+
+yoshi, ex, other = with15(120), with15(120), with15(5)
 assert track_names(yoshi, version=1) == ["root", "root.15"]
 assert track_names(yoshi, version=1, held_mute=("root.15",)) == ["root"]
-table = bytearray(0x50 + 0x10 * 3)
-struct.pack_into(">HH", table, 6 + 4 * 16, 3, 0)         # category 16: 3 sequences from 0
+table = bytearray(0x50 + 0x10 * 5)
+struct.pack_into(">HH", table, 6 + 4 * 16, 5, 0)         # category 16: 5 sequences from 0
 struct.pack_into(">I", table, 0x50 + 0x10 * 2, YOSHI_PERCUSSION)
-assert parse_seq_swbits(bytes(table), 0) == [0, 0, YOSHI_PERCUSSION]
-raw2 = b"\xff" * 16 + ww + yoshi
+assert parse_seq_swbits(bytes(table), 0) == [0, 0, YOSHI_PERCUSSION, 0, 0]
+raw2 = b"\xff" * 16 + ww + yoshi + ex + other
+o = 16 + len(ww)
 idx2 = barc(b"sequence.arc", [(b"se.scom", 0, 16), (b"k_bianco.com", 16, len(ww)),
-                              (b"k_mare.com", 16 + len(ww), len(yoshi))])
+                              (b"k_mare.com", o, len(yoshi)), (b"k_ex.com", o + len(yoshi), len(ex)),
+                              (b"t_boss.com", o + 2 * len(yoshi), len(other))])
 head = 0x30
 aaf2 = (struct.pack(">IIII", 1, head, len(table), 0) + struct.pack(">IIII", 4, head + len(table), len(idx2), 0)
         + struct.pack(">I", 0)).ljust(head, b"\0") + bytes(table) + idx2
@@ -163,8 +170,10 @@ with tempfile.TemporaryDirectory() as tmp:
     seqarc.write_bytes(raw2)
     eng = JAudioEngine()
     tr = {t.index: t for t in eng.probe(seqarc)}
-    assert sorted(tr) == [1, 2], tr
-    assert eng._held_mute(seqarc, 2) == ("root.15",) and eng._held_mute(seqarc, 1) == ()
+    assert sorted(tr) == [1, 2, 3, 4], tr
+    # marked: muted; unmarked with the marked songs' track-15 instrument: muted too;
+    # unmarked with another instrument on track 15, or no track 15: left alone
+    assert [eng._held_mute(seqarc, i) for i in (1, 2, 3, 4)] == [(), ("root.15",), ("root.15",), ()]
     assert eng.voices(seqarc, tr[2]) == ["root"], eng.voices(seqarc, tr[2])
     assert len(b"".join(eng.render(seqarc, tr[2], 4410))) == 4410 * 4
 print("ok: sunshine")
