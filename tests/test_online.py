@@ -116,4 +116,5 @@ print("online libraries: ok")
 from online import JoshwSource  # noqa: E402
 js = JoshwSource({})
 assert js.known_systems(["nsf", "3ds", "switch", "3sf", "hes", "gone"]) == ["nsf", "3sf", "switch", "hes"]
+assert js.known_systems(["atari_st", "psf5", "xone"]) == ["atari_st", "psf5", "xone"]
 print("ok: joshw systems")
