@@ -35,6 +35,9 @@ DEFAULTS = {
         "libretro_systems": {},          # extra console -> libretro system name
         "album_regions": {},             # album key -> release to prefer for that album
     },
+    "replaygain": {
+        "mode": "album",                 # off | track | album (only measured albums change)
+    },
 }
 
 HEADER = """\
@@ -136,6 +139,9 @@ class Settings:
                 self._check_covers(new)
             elif section == "online":
                 self._check_online(new)
+            elif section == "replaygain":
+                if new.get("mode") not in ("off", "track", "album"):
+                    raise ValueError("replaygain mode must be off, track or album")
             else:
                 raise ValueError(f"unknown section {section}")
             self._data[section] = new
