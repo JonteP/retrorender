@@ -454,6 +454,7 @@ class Online:
         self.log: list[str] = []
         self._last_request = 0.0
         self._local = None                  # local_dir -> (id, state), rebuilt on change
+        self.on_import = None               # called with local_dir when added to the library
         self._pin_after: set = set()        # "add to library" while still downloading
         if self.cat.enabled:
             with self.cat._lock:
@@ -679,6 +680,7 @@ class Online:
         if row["state"] in ("temporary", "pinned"):
             if pin and row["state"] == "temporary":
                 self.set_state(rid, "pinned")
+                self._imported(row["local_dir"])
             return self.get(rid)
         if row["state"] in ("queued", "downloading"):
             if pin:
@@ -726,6 +728,8 @@ class Online:
             self._note(f"ready: {row['title']}")
             self.evict(keep=rid)
             self.on_change()
+            if pin:
+                self._imported(rel)
         except Exception as e:      # noqa: BLE001
             log.exception("download failed")
             self._exec("UPDATE remote SET state='error', error=? WHERE id=?", (str(e)[:300], rid))
@@ -798,6 +802,13 @@ class Online:
             return str(Path(*parts[:4]))
         return None
 
+    def _imported(self, local_dir):
+        if local_dir and self.on_import:
+            try:
+                self.on_import(local_dir)
+            except Exception as e:      # noqa: BLE001
+                log.warning("after adding %s: %s", local_dir, e)
+
     def played(self, rel_path: str):
         """Called from /render: keeps recently played temporary downloads around."""
         local = self._local_key(rel_path)
@@ -810,6 +821,7 @@ class Online:
         if local:
             self._exec("UPDATE remote SET state='pinned' WHERE local_dir=? AND state='temporary'",
                        (local,))
+            self._imported(local)
             return True
         return False
 

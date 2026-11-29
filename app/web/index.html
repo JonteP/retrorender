@@ -1212,6 +1212,7 @@ async function viewOnline(v, rid) {
 async function viewAlbum(v, id) {
   const a = await api("album/" + encodeURIComponent(id));
   const albumArtist = a.artists.map((x) => x.name).join(", ");
+  const canSort = a.writable && (a.discs || []).length <= 1 && a.tracks.length > 1;   // drag rows to reorder
   v.innerHTML = `
     <div class="ahead">
       <div>
@@ -1237,8 +1238,14 @@ async function viewAlbum(v, id) {
         </div>
       </div>
     </div>
-    <section class="card"><h2>Tracks</h2>${trackTable(a.tracks, { albumArtist, discs: a.discs })}</section>`;
+    <section class="card"><h2>Tracks</h2>${trackTable(a.tracks, { albumArtist, discs: a.discs, drag: canSort })}</section>`;
   bindTracks(v, a.tracks);
+  if (canSort) dragSort(v.querySelector("tbody"), "tr[data-i]", async (from, to) => {
+    const ids = a.tracks.map((x) => x.id), [m] = ids.splice(from, 1);
+    ids.splice(to > from ? to - 1 : to, 0, m);
+    if (ids.every((x, i) => x === a.tracks[i].id)) return;
+    try { await post(`album/${a.id}/order`, { songs: ids }); route(); } catch (e) { toast(e.message, true); }
+  });
   $("#aPlay").onclick = () => playList(a.tracks);
   $("#aShuffle").onclick = () => playList(shuffleArr(a.tracks.slice()));
   $("#aQueue").onclick = () => enqueue(a.tracks);
@@ -1581,6 +1588,8 @@ async function viewSettings(v) {
         ${[["off", "Off"], ["track", "Per track"], ["album", "Per album"]].map(([k, l]) =>
           `<label><input type="radio" name="rgmode" value="${k}" ${s.replaygain.mode === k ? "checked" : ""}> ${l}</label>`).join("")}
       </div>
+      <label style="display:block;margin-top:12px"><input type="checkbox" id="rgauto" ${s.replaygain.auto_import !== false ? "checked" : ""}>
+        Measure albums when added to the library</label>
       <div class="row" style="margin-top:16px">
         <span style="flex:1"></span>
         <button id="rgall" ${s.writable ? "" : "disabled"}>Measure all albums</button>
@@ -1675,6 +1684,9 @@ function settingsGain(s) {
   document.querySelectorAll("[name=rgmode]").forEach((r) => (r.onchange = async () => {
     try { await post("settings", { replaygain: { mode: r.value } }); toast("Saved"); } catch (e) { toast(e.message, true); }
   }));
+  $("#rgauto").onchange = async (e) => {
+    try { await post("settings", { replaygain: { auto_import: e.target.checked } }); toast("Saved"); } catch (x) { toast(x.message, true); }
+  };
   $("#rgall").onclick = async () => {
     try { const r = await post("gain/all"); show(r); toast(r.added ? `${r.added} albums to measure` : "Everything is measured"); }
     catch (e) { toast(e.message, true); }

@@ -75,4 +75,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert g.enqueue_all() == 0
     (root / "a.vgm").write_bytes(b"changed")                             # a changed file is unmeasured
     assert g.album_state(al)["measured"] == 1
+
+# an album added to the library is measured once the scan has found it
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "_synced" / "x").mkdir(parents=True)
+    (root / "_synced" / "x" / "a.vgm").write_bytes(b"x")
+    song = SimpleNamespace(id="n0", rel="_synced/x/a.vgm", sub=0, title="a", duration=3.0, album_id="new")
+    ix = SimpleNamespace(songs={}, albums={})
+    lib = SimpleNamespace(root=root, index=ix)
+    g = Gain(Catalog(root / "cat.sqlite"), lib, lambda s: iter([sine(0.2)]), RATE, lambda: "album")
+    g.enqueue_dir("_synced/x")
+    time.sleep(0.3)
+    ix.songs["n0"] = song                                    # the scan finds it later
+    ix.albums["new"] = SimpleNamespace(id="new", name="New", songs=["n0"])
+    g._wake.set()
+    t0 = time.time()
+    while g.album_state(ix.albums["new"])["measured"] < 1:
+        assert time.time() - t0 < 20, g.status()
+        time.sleep(0.1)
+    assert not g._dirs
 print("ok")

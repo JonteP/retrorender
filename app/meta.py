@@ -581,42 +581,50 @@ class MetaStore:
 
     def set_track_title(self, album_key: str, filename: str, sub: int, n_sub: int,
                         title: str) -> bool:
-        """Sets one track's title in album.toml and leaves everything else as it is. An
+        """Sets one track's title in album.toml (see set_track_values)."""
+        return self.set_track_values(album_key, [(filename, sub, n_sub, {"title": title})])
+
+    def set_track_values(self, album_key: str, items: list, edited: bool = False) -> bool:
+        """Sets keys of [[track]] entries in album.toml and leaves everything else as it is:
+        items = [(file name, sub, n_sub, {key: value})]. A missing entry is added. An
         untouched file stays untouched (its checksum is updated), so later generations
-        still replace it; the title survives that through titles.toml."""
+        still replace it, unless edited: then it counts as edited by hand and is kept."""
         p = self.path_for(album_key)
         if not p or not p.is_file():
             return False
         text = p.read_text("utf-8")
         ver, untouched = gen_status(text)
         lines = text.split("\n")
-        starts = [i for i, x in enumerate(lines) if x.strip() == "[[track]]"]
-        done = False
-        for k, a in enumerate(starts):
-            b = next((j for j in range(a + 1, len(lines)) if lines[j].lstrip().startswith("[")),
-                     len(lines))
-            try:
-                e = tomllib.loads("\n".join(lines[a + 1:b]))
-            except tomllib.TOMLDecodeError:
-                continue
-            if e.get("file") != filename or (n_sub > 1 and int(e.get("sub", -1)) != sub):
-                continue
-            new = f"title = {_tv(title)}"
-            t_at = next((j for j in range(a + 1, b) if re.match(r"\s*title\s*=", lines[j])), None)
-            if t_at is not None:
-                lines[t_at] = new
-            else:
-                f_at = next(j for j in range(a + 1, b) if re.match(r"\s*file\s*=", lines[j]))
-                lines.insert(f_at + 1 + (n_sub > 1 and "sub" in e), new)
-            done = True
-            break
-        if not done:
-            block = ["", "[[track]]", f"file = {_tv(filename)}"]
-            if n_sub > 1:
-                block.append(f"sub = {sub}")
-            lines = lines + block + [f"title = {_tv(title)}"]
+        for filename, sub, n_sub, values in items:
+            starts = [i for i, x in enumerate(lines) if x.strip() == "[[track]]"]
+            done = False
+            for a in starts:
+                b = next((j for j in range(a + 1, len(lines)) if lines[j].lstrip().startswith("[")),
+                         len(lines))
+                try:
+                    e = tomllib.loads("\n".join(lines[a + 1:b]))
+                except tomllib.TOMLDecodeError:
+                    continue
+                if e.get("file") != filename or (n_sub > 1 and int(e.get("sub", -1)) != sub):
+                    continue
+                for key, v in values.items():
+                    new = f"{key} = {_tv(v)}"
+                    at = next((j for j in range(a + 1, b) if re.match(rf"\s*{key}\s*=", lines[j])), None)
+                    if at is not None:
+                        lines[at] = new
+                    else:
+                        f_at = next(j for j in range(a + 1, b) if re.match(r"\s*file\s*=", lines[j]))
+                        lines.insert(f_at + 1 + (n_sub > 1 and "sub" in e), new)
+                        b += 1
+                done = True
+                break
+            if not done:
+                block = ["", "[[track]]", f"file = {_tv(filename)}"]
+                if n_sub > 1:
+                    block.append(f"sub = {sub}")
+                lines = lines + block + [f"{k} = {_tv(v)}" for k, v in values.items()]
         text = "\n".join(lines)
-        if untouched:
+        if untouched and not edited:
             first, _, rest = text.partition("\n")
             text = f"{_MARK} {ver} {_sha(rest)}\n" + rest
         tomllib.loads(text.partition("\n")[2])

@@ -37,6 +37,7 @@ Routes (all require HTTP Basic auth with the [web] or [subsonic] credentials):
   POST /api/album/<id>/toml       save album.toml (body = TOML text, validated)
   POST /api/album/<id>/regenerate regenerate one album.toml (edited file is backed up)
   POST /api/album/<id>/titles     save the album's titles.toml (file name -> track title)
+  POST /api/album/<id>/order      new track order {songs: [ids]}: track numbers in album.toml
   GET  /api/album/<id>/tags.m3u   the album's titles as a vgmstream !tags.m3u (download)
   POST /api/regenerate-all?path=  forced regeneration (everything backed up first)
   POST /api/rescan                re-index now
@@ -159,6 +160,8 @@ class WebUI:
                 return h._json(*self.save_titles(part, h)) or True
             if action == "regenerate" and post:
                 return h._json(self.regenerate(part)) or True
+            if action == "order" and post:
+                return h._json(*self.set_order(al, h)) or True
             if action == "gain" and post and self.gain:
                 self.gain.enqueue([al.id], again=bool(q.get("again")))
                 return h._json(self.gain.album_state(al)) or True
@@ -489,6 +492,38 @@ class WebUI:
         s.title = title                                 # shows at once; the scan follows
         threading.Thread(target=self.lib.scan, daemon=True).start()
         return {"ok": True, "title": title}, 200
+
+    def set_order(self, al, h):
+        """New track order for an album {songs: [song ids in order]}: track numbers 1..n in
+        album.toml (which then counts as edited, so regeneration keeps it)."""
+        if not self.meta.writable:
+            return {"error": "the meta folder is not writable"}, 403
+        try:
+            ids = list(json.loads(self._body(h) or "{}").get("songs", []))
+        except (ValueError, AttributeError):
+            return {"error": "bad request"}, 400
+        if not ids or set(ids) - set(al.songs) or len(set(ids)) != len(ids):
+            return {"error": "the list must hold the album's tracks"}, 400
+        songs = self.lib.index.songs
+        per_key: dict = {}
+        for n, sid in enumerate(ids, 1):
+            s = songs[sid]
+            f = self.lib.root / s.rel
+            eng, tracks = self.probe(f)
+            key = self.lib.album_key(f, len(tracks))
+            per_key.setdefault(key, (f, eng, tracks, []))[3].append(
+                (f.name, s.sub, len(tracks), {"track": n}))
+        for key, (f, eng, tracks, items) in per_key.items():
+            if not self.meta.set_track_values(key, items, edited=True):
+                self.lib.ensure_meta(key, f, eng, tracks)
+                if not self.meta.set_track_values(key, items, edited=True):
+                    return {"error": "album.toml could not be written"}, 500
+        for n, sid in enumerate(ids, 1):
+            songs[sid].track = n
+        rest = [x for x in al.songs if x not in ids]
+        al.songs[:] = ids + rest                         # shows at once; the scan follows
+        threading.Thread(target=self.lib.scan, daemon=True).start()
+        return {"ok": True}, 200
 
     # --- settings and cover sources ---------------------------------------------------------
     def settings_api(self, h, post):

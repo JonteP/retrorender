@@ -37,6 +37,7 @@ DEFAULTS = {
     },
     "replaygain": {
         "mode": "album",                 # off | track | album (only measured albums change)
+        "auto_import": True,             # measure an album when it is added to the library
     },
 }
 
@@ -142,6 +143,8 @@ class Settings:
             elif section == "replaygain":
                 if new.get("mode") not in ("off", "track", "album"):
                     raise ValueError("replaygain mode must be off, track or album")
+                if not isinstance(new.get("auto_import", True), bool):
+                    raise ValueError("replaygain auto_import must be true or false")
             else:
                 raise ValueError(f"unknown section {section}")
             self._data[section] = new
