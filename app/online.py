@@ -123,10 +123,11 @@ class JoshwSource:
     name = "joshw"
     label = "joshw.info"
     description = "Rips of console game music: Nintendo, Sega, Sony and more, one archive per game"
-    # the subdomains listed on joshw.info's front page
+    # the subdomains listed on joshw.info's front page (and switch, which is not listed)
     SYSTEMS = {
         "nsf": "Nintendo NES", "spc": "Super Nintendo", "usf": "Nintendo 64",
         "gcn": "Nintendo GameCube", "wii": "Nintendo Wii", "wiiu": "Nintendo Wii U",
+        "switch": "Nintendo Switch",
         "gbs": "Nintendo Game Boy", "gsf": "Game Boy Advance",
         "2sf": "Nintendo DS", "3sf": "Nintendo 3DS", "smd": "Sega Mega Drive",
         "ssf": "Sega Saturn", "dsf": "Sega Dreamcast", "hes": "PC Engine", "ncd": "Neo Geo CD",

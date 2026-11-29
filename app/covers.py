@@ -49,6 +49,7 @@ LIBRETRO_SYSTEMS = {
     "Game Boy Advance": ["Nintendo - Game Boy Advance"],
     "Nintendo DS": ["Nintendo - Nintendo DS"],
     "Nintendo 3DS": ["Nintendo - Nintendo 3DS"],
+    "Nintendo Switch": ["Nintendo - Nintendo Switch"],
     "Nintendo Virtual Boy": ["Nintendo - Virtual Boy"],
     "Sega Mega Drive": ["Sega - Mega Drive - Genesis", "Sega - Mega-CD - Sega CD", "Sega - 32X"],
     "Sega Master System": ["Sega - Master System - Mark III"],

@@ -115,5 +115,5 @@ print("online libraries: ok")
 # joshw systems saved under an old name are renamed, ones the site dropped are left out
 from online import JoshwSource  # noqa: E402
 js = JoshwSource({})
-assert js.known_systems(["nsf", "3ds", "switch", "3sf", "hes"]) == ["nsf", "3sf", "hes"]
+assert js.known_systems(["nsf", "3ds", "switch", "3sf", "hes", "gone"]) == ["nsf", "3sf", "switch", "hes"]
 print("ok: joshw systems")
