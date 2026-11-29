@@ -111,3 +111,9 @@ settings.update("online", {"sources": {"joshw": {"enabled": True, "systems": ["n
 assert o.describe_sources()["joshw"]["unplayable"]["usf"] == [".usf", ".miniusf"]
 assert o.search(playable_only=True)[0] == o.search(system="nsf")[0]
 print("online libraries: ok")
+
+# joshw systems saved under an old name are renamed, ones the site dropped are left out
+from online import JoshwSource  # noqa: E402
+js = JoshwSource({})
+assert js.known_systems(["nsf", "3ds", "switch", "3sf", "hes", "gone"]) == ["nsf", "3sf", "switch", "hes"]
+print("ok: joshw systems")
