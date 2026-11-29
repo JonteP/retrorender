@@ -37,6 +37,8 @@ MAX_JSON = 32 * 1024 * 1024
 
 # our console names (config [platforms], joshw) -> libretro-thumbnails systems, best first
 LIBRETRO_SYSTEMS = {
+    # arcade boards (vgmrips' packs under files/Arcade/): named after the game's set
+    "Arcade": ["FBNeo - Arcade Games", "MAME"],
     "Nintendo NES": ["Nintendo - Nintendo Entertainment System", "Nintendo - Family Computer Disk System"],
     "Nintendo Famicom Disk System": ["Nintendo - Family Computer Disk System"],
     "Super Nintendo": ["Nintendo - Super Nintendo Entertainment System", "Nintendo - Satellaview"],
