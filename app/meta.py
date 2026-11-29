@@ -71,9 +71,30 @@ def _secs(s: str, allow_zero: bool = False) -> float | None:
     return v if v > 0 or (allow_zero and v == 0) else None
 
 
+def read_text_guess(p: Path) -> str:
+    """UTF-8, or Windows-1252 for older playlists (a '©' saved as a single byte)."""
+    raw = p.read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
+
+
+def split_credit_title(title: str) -> tuple[str, str]:
+    """'World Music 1 - Hirokazu Tanaka - Super Mario Land - ©1989-04-21 Nintendo'
+    -> ('World Music 1', 'Hirokazu Tanaka'): some rips pack title, composer, game and
+    copyright into the title field. Only split when the last part is the © credit."""
+    parts = title.split(" - ")
+    if len(parts) >= 4 and parts[-1].lstrip().startswith(("©", "(c)", "(C)")):
+        return " - ".join(parts[:-3]).strip(), parts[-3].strip()
+    return title, ""
+
+
 def parse_nezplug_line(line: str):
     """NEZplug format: 'game.nsf::NSF,1,Title,2:30,,10,' -> (file name, entry) or None.
-    Track numbers with '$' are hexadecimal and 0-based, otherwise 1-based."""
+    Track numbers with '$' are hexadecimal and 0-based. Decimal ones are usually 1-based,
+    but many GBS (and other) rips count from 0: entry['dec'] keeps the number so that
+    parse_sidecars can decide per file (a 0 anywhere means 0-based)."""
     m = re.match(r"^(.+?)::(\w+),(.*)$", line)
     if not m:
         return None
@@ -85,8 +106,13 @@ def parse_nezplug_line(line: str):
     except ValueError:
         return None
     entry = {"sub": sub}
+    if not num.startswith("$"):
+        entry["dec"] = int(num)
     if title:
+        title, artist = split_credit_title(title)
         entry["title"] = title
+        if artist:
+            entry["artist"] = artist
     if (t := _secs(time_)):
         entry["length_s"] = t
     if (f := _secs(fade, allow_zero=True)) is not None:
@@ -98,14 +124,16 @@ def parse_sidecars(d: Path) -> tuple[dict, dict, dict]:
     """Reads !tags.m3u (vgmstream format), .m3u with #EXTINF and NEZplug m3u.
     Returnerar (albumtaggar, {filnamn: {title, artist, track}},
                 {file name: [subtrack entries in playlist order]})."""
-    album, files, nez = {}, {}, {}
+    album, files = {}, {}
+    nez_lists: dict = {}            # file name -> [entries of one playlist], per playlist
     cands = sorted(d.glob("!tags.m3u")) + sorted(
         p for p in d.glob("*.m3u*") if p.name.lower() != "!tags.m3u")
     for m3u in cands:
         try:
-            lines = m3u.read_text("utf-8", "replace").splitlines()
+            lines = read_text_guess(m3u).splitlines()
         except OSError:
             continue
+        this_nez: dict = {}
         pending: dict = {}
         num = 0
         for raw in lines:
@@ -129,9 +157,7 @@ def parse_sidecars(d: Path) -> tuple[dict, dict, dict]:
             nz = parse_nezplug_line(line)
             if nz:
                 fname, entry = nz
-                lst = nez.setdefault(fname, [])
-                if all(e["sub"] != entry["sub"] for e in lst):
-                    lst.append(entry)
+                this_nez.setdefault(fname, []).append(entry)
                 continue
             name = Path(line.replace("\\", "/")).name
             if not (d / name).exists():         # 'file.ext #cmd' -> 'file.ext' ('x.ast#C1,2.txtp' is a real name)
@@ -143,6 +169,9 @@ def parse_sidecars(d: Path) -> tuple[dict, dict, dict]:
                     entry[k] = pending[k]
             entry.setdefault("order", num)
             pending = {}
+        for fname, lst in this_nez.items():
+            nez_lists.setdefault(fname, []).append(lst)
+    nez = {fname: _merge_nez(lists) for fname, lists in nez_lists.items()}
     # .source.json is written by retrorender for synced downloads (e.g. joshw): the
     # archive's official title and release date, used when tags and playlists lack them
     src = d / ".source.json"
@@ -164,6 +193,24 @@ def parse_sidecars(d: Path) -> tuple[dict, dict, dict]:
         except (OSError, ValueError):
             pass
     return album, files, nez
+
+
+def _merge_nez(lists: list) -> list:
+    """One playlist per music file from all NEZplug playlists that name it. The longest
+    playlist (the rip's main one) decides the order; one-track playlists per song fill in
+    what it lacks. Decimal numbers are 0-based for the file when any of them is 0."""
+    zero = any(e.get("dec") == 0 for lst in lists for e in lst)
+    out, seen = [], set()
+    for lst in sorted(lists, key=len, reverse=True):
+        for e in lst:
+            e = dict(e)
+            if zero and "dec" in e:
+                e["sub"] = e["dec"]
+            e.pop("dec", None)
+            if e["sub"] not in seen:
+                seen.add(e["sub"])
+                out.append(e)
+    return out
 
 
 def clean_filename(stem: str) -> tuple[int | None, str]:
@@ -447,7 +494,7 @@ class MetaStore:
                 for k in ("length_s", "fade_s"):
                     if k in nzp:
                         entry[k] = round(nzp[k], 3)
-            artist = t.author or side.get("artist")
+            artist = t.author or side.get("artist") or (nzp or {}).get("artist")
             if side_album.get("composer") and not side.get("artist"):
                 artist = None      # the playlist's @COMPOSER applies to the whole album
             if artist:
