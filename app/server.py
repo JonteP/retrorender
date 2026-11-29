@@ -44,7 +44,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.22.3"
+VERSION = "0.23.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -154,6 +154,29 @@ def _settings_changed(section, old, new):
 SETTINGS.listeners.append(_settings_changed)
 WEB = WebUI(CFG, LIB, META, CAT, health, probe, JOSHW, playlists=PLAYLISTS, registry=REG,
             settings=SETTINGS, fetcher=COVERS)
+
+
+def song_pcm(song):
+    """A song rendered as it is played (length, loops, fade), for measuring loudness."""
+    p = LIBRARY / song.rel
+    eng, t, s, _, _ = LIB.resolve(p, song.sub, {})
+    pl = plan(t, s)
+    total = int(pl.seconds * SAMPLE_RATE)
+    return shape(iter(eng.render(p, t, total)), total, min(total, int(pl.fade_s * SAMPLE_RATE)))
+
+
+from gain import Gain, apply as apply_gain  # noqa: E402
+GAIN = Gain(CAT, LIB, song_pcm, SAMPLE_RATE,
+            lambda: SETTINGS.get("replaygain").get("mode", "album"))
+WEB.gain = GAIN
+
+
+def _song_id(p: Path, sub: int) -> str:
+    from library import _id
+    try:
+        return _id("tr-", f"{p.relative_to(LIBRARY)}#{sub}")
+    except ValueError:
+        return ""
 
 
 def wav_header(frames: int, rate: int) -> bytes:
@@ -345,6 +368,10 @@ class Handler(BaseHTTPRequestHandler):
             first = next(chunks, b"")
             pcm = shape(skip_frames(itertools.chain([first], chunks), skip), frames,
                         min(frames, int(pl.fade_s * SAMPLE_RATE)))
+            song = LIB.index.songs.get(_song_id(p, t.index))
+            db = GAIN.song_gain(song) if song else 0.0
+            if db:
+                pcm = apply_gain(pcm, db)
         if head:
             self.send_response(200)
             self.send_header("Content-Type", {"flac": "audio/flac", "mp3": "audio/mpeg"}.get(fmt, "audio/wav"))

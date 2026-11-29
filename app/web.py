@@ -159,6 +159,11 @@ class WebUI:
                 return h._json(*self.save_titles(part, h)) or True
             if action == "regenerate" and post:
                 return h._json(self.regenerate(part)) or True
+            if action == "gain" and post and self.gain:
+                self.gain.enqueue([al.id], again=bool(q.get("again")))
+                return h._json(self.gain.album_state(al)) or True
+            if action == "gain" and self.gain:
+                return h._json(self.gain.album_state(al)) or True
             if action == "cover" and len(parts) > 3 and parts[3] == "candidates":
                 return h._json(*self.cover_candidates(al, q)) or True
             if action == "cover" and post and len(parts) > 3 and parts[3] == "region":
@@ -173,6 +178,8 @@ class WebUI:
             return self._cover(h, parts[1], original=bool(q.get("original")))
         if name == "catalog":
             return h._json(self.lib.catalog_report()) or True
+        if name == "gain":
+            return h._json(*self.gain_api(parts[1:], post)) or True
         if name == "rescan" and post:
             threading.Thread(target=self.lib.scan, daemon=True).start()
             return h._json({"ok": True}) or True
@@ -187,6 +194,21 @@ class WebUI:
         if name == "regenerate-all":
             return h._json(*self.regenerate_all(q, execute=post)) or True
         return h._json({"error": "unknown API route"}, 404) or True
+
+    # --- loudness ----------------------------------------------------------------------
+    gain = None             # set by server (gain.Gain)
+
+    def gain_api(self, parts, post):
+        """/api/gain (status), POST /api/gain/all (measure what is missing), POST /api/gain/stop."""
+        g = self.gain
+        if g is None or not g.enabled:
+            return {"enabled": False}, 200
+        if post and parts[:1] == ["all"]:
+            n = g.enqueue_all()
+            return dict(g.status(), added=n), 200
+        if post and parts[:1] == ["stop"]:
+            g.stop()
+        return g.status(), 200
 
     # --- network players ---------------------------------------------------------------
     outputs = None          # set by server.main (Cast/DLNA)
@@ -478,7 +500,7 @@ class WebUI:
             try:
                 b = json.loads(self._body(h) or "{}")
                 for sec, vals in b.items():
-                    if sec not in ("covers", "online") or not isinstance(vals, dict):
+                    if sec not in ("covers", "online", "replaygain") or not isinstance(vals, dict):
                         raise ValueError(f"unknown section {sec}")
                     st.update(sec, vals)
             except PermissionError as e:
@@ -492,6 +514,8 @@ class WebUI:
             pillow = False
         o = self.joshw
         return {"covers": st.covers(), "writable": st.writable, "path": str(st.path or ""),
+                "replaygain": dict(st.get("replaygain"),
+                                   status=self.gain.status() if self.gain else {"enabled": False}),
                 "online": ({"sources": o.describe_sources(), "temp_limit_gb": o.conf()["temp_limit_gb"],
                             "status": o.status(), "available": o.cat.enabled} if o else None),
                 "sources": COVER_SOURCES, "libretro_types": list(LIBRETRO_TYPES), "shapes": list(SHAPES),
@@ -685,7 +709,8 @@ class WebUI:
                  cover_info=self.fetcher.auto_info(al.key) if self.fetcher else None,
                  rip_cover=bool(al.rip_cover),
                  cover_source=bool(self.lib.uploaded_cover(al.key, "source")),
-                 writable=self.meta.writable)
+                 writable=self.meta.writable,
+                 gain=self.gain.album_state(al) if self.gain and self.gain.enabled else None)
         d.update({k: parts[0][k] for k in ("toml", "toml_state", "toml_path", "titles",
                                            "titles_builtin", "titles_template")})
         return d

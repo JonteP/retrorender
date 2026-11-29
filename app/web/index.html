@@ -50,6 +50,8 @@
   .chip.ok { border-color: #2f6b55; color: var(--accent2); }
   .chip.bad { border-color: #7a3b37; color: var(--bad); }
   .chip.warn { border-color: #6d5520; color: var(--accent); }
+  button.chip { cursor: pointer; font: inherit; font-size: inherit; }
+  button.chip.dim { color: var(--muted); }
   a.button, label.button { text-decoration: none; display: inline-block; }
   button, a.button, label.button { font: inherit; color: var(--text); background: var(--panel2);
     border: 1px solid var(--line); border-radius: 8px; padding: 7px 14px; cursor: pointer; }
@@ -1224,7 +1226,8 @@ async function viewAlbum(v, id) {
         <div class="chips">
           ${a.region ? `<span class="chip">${esc(a.region)}</span>` : ""}
           ${a.chips.map((c) => `<a class="chip" href="#/library?chip=${encodeURIComponent(c)}">${esc(c)}</a>`).join("")}
-          <span class="chip">${a.songs} tracks · ${fmt(a.duration)}</span></div>
+          <span class="chip">${a.songs} tracks · ${fmt(a.duration)}</span>
+          ${a.gain ? `<button class="chip" id="aGain"></button>` : ""}</div>
         <div class="row" style="margin-top:16px">
           <button class="primary" id="aPlay">▶ Play</button>
           <button id="aShuffle">${ICON.shuffle} Shuffle</button>
@@ -1250,9 +1253,38 @@ async function viewAlbum(v, id) {
       try { await post(`online/${a.online.id}/remove`); toast("Removed"); location.hash = "#/library"; } catch (e) { toast(e.message, true); }
     }]] : [])]);
   if (a.writable) $("#acover").onclick = () => editCover(a);
+  if (a.gain) gainChip(a);
   if ($("#aKeep")) $("#aKeep").onclick = async () => {
     try { await post(`online/${a.online.id}/pin`); toast("Added to the library"); route(); } catch (e) { toast(e.message, true); }
   };
+}
+
+// loudness (ReplayGain): measured on request; the chip shows the state and starts it
+function gainChip(a) {
+  const b = $("#aGain");
+  let g = a.gain, timer = null;
+  const draw = () => {
+    const done = g.tracks && g.measured === g.tracks;
+    const p = g.progress;
+    b.className = "chip" + (done ? " ok" : g.busy ? " warn" : " dim");
+    b.textContent = g.busy ? `RG ${p ? `${p.done}/${p.total}` : "…"}`
+      : done && g.album_gain_db !== undefined ? `RG ${g.album_gain_db > 0 ? "+" : ""}${g.album_gain_db.toFixed(1)} dB` : "RG";
+    b.title = g.busy ? "Measuring loudness…"
+      : done ? `Loudness measured (${g.album_lufs} LUFS). Click to measure again.`
+      : g.measured ? `Loudness measured for ${g.measured} of ${g.tracks} tracks. Click to measure the rest.`
+      : "Loudness not measured. Click to measure.";
+    clearTimeout(timer);
+    if (g.busy) timer = setTimeout(async () => {
+      if (!document.body.contains(b)) return;
+      try { g = await api(`album/${a.id}/gain`); draw(); } catch (e) { /* later */ }
+    }, 2500);
+  };
+  b.onclick = async () => {
+    if (g.busy) return;
+    const again = g.tracks && g.measured === g.tracks;
+    try { g = await post(`album/${a.id}/gain${again ? "?again=1" : ""}`); draw(); } catch (e) { toast(e.message, true); }
+  };
+  draw();
 }
 
 // album.toml and the title map, opened from the album's ⋯ menu. An album made of parts
@@ -1543,6 +1575,18 @@ async function viewSettings(v) {
       </div>
       <p class="muted" id="cstatus"></p>
     </section>
+    ${s.replaygain && s.replaygain.status.enabled ? `<section class="card" style="max-width:760px;margin-top:20px">
+      <h2>Loudness</h2>
+      <div class="opts">
+        ${[["off", "Off"], ["track", "Per track"], ["album", "Per album"]].map(([k, l]) =>
+          `<label><input type="radio" name="rgmode" value="${k}" ${s.replaygain.mode === k ? "checked" : ""}> ${l}</label>`).join("")}
+      </div>
+      <div class="row" style="margin-top:16px">
+        <span style="flex:1"></span>
+        <button id="rgall" ${s.writable ? "" : "disabled"}>Measure all albums</button>
+        <button id="rgstop">Stop</button></div>
+      <p class="muted" id="rgstatus"></p>
+    </section>` : ""}
     ${s.online && s.online.available ? `<section class="card" style="max-width:760px;margin-top:20px">
       <h2>Online libraries</h2>
       <p class="muted">Shown in the library with “Local + online”. Playing downloads to a cache; “Add to library” keeps it.</p>
@@ -1617,6 +1661,29 @@ async function viewSettings(v) {
   $("#cretry").onclick = () => confirm("Search again for every album? Covers fetched before may change; " +
     "covers you picked or made stay.") && fetchNow(true)();
   if (s.online && s.online.available) settingsOnline(s);
+  if (s.replaygain && s.replaygain.status.enabled) settingsGain(s);
+}
+
+function settingsGain(s) {
+  const show = (x) => {
+    const c = x.current;
+    $("#rgstatus").textContent = (c ? `Measuring ${c.name}: ${c.done} of ${c.total} tracks` : "Idle")
+      + (x.queued ? ` · ${x.queued} albums waiting` : "")
+      + (x.errors ? ` · ${x.errors} errors (last: ${x.last_error})` : "");
+  };
+  show(s.replaygain.status);
+  document.querySelectorAll("[name=rgmode]").forEach((r) => (r.onchange = async () => {
+    try { await post("settings", { replaygain: { mode: r.value } }); toast("Saved"); } catch (e) { toast(e.message, true); }
+  }));
+  $("#rgall").onclick = async () => {
+    try { const r = await post("gain/all"); show(r); toast(r.added ? `${r.added} albums to measure` : "Everything is measured"); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("#rgstop").onclick = async () => { try { show(await post("gain/stop")); } catch (e) { toast(e.message, true); } };
+  const poll = setInterval(async () => {
+    if (!document.body.contains($("#rgstatus"))) return clearInterval(poll);
+    try { show(await api("gain")); } catch (e) { /* later */ }
+  }, 3000);
 }
 
 function settingsOnline(s) {

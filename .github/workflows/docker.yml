@@ -47,6 +47,7 @@ jobs:
           python tests/test_smspower.py
           python tests/test_spc.py
           python tests/test_xsf.py
+          python tests/test_gain.py
       - name: Compile all modules
         run: python -m compileall -q app tests
 
