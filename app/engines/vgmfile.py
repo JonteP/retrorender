@@ -1,7 +1,8 @@
 """Reads the VGM/VGZ header: which sound chips are used, length, loop and GD3 tags.
 
-Used to pick the engine: libgme only handles Sega's chips (SN76489, YM2413, YM2612),
-everything else (YM2151, OPN/OPL, OKI, NES APU, Game Boy ...) goes to libvgm.
+Used to pick the engine: libgme only handles Sega's SN76489 and YM2612 (its YM2413 is a
+stub: "YM2413 FM sound isn't supported"), everything else (YM2413, YM2151, OPN/OPL, OKI,
+NES APU, Game Boy ...) goes to libvgm.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ CLOCKS = {
     0xB8: "SCSP", 0xC0: "WonderSwan", 0xC4: "VSU", 0xC8: "SAA1099",
     0xCC: "ES5503", 0xD0: "ES5506", 0xD8: "X1-010", 0xDC: "C352", 0xE0: "GA20",
 }
-GME_CHIPS = {"SN76489", "YM2413", "YM2612"}
+GME_CHIPS = {"SN76489", "YM2612"}
 
 # order of the GD3 fields
 _GD3 = ("title", "title_jp", "game", "game_jp", "system", "system_jp",
