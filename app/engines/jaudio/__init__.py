@@ -32,6 +32,30 @@ except ImportError:          # pragma: no cover
 _bank_lock = threading.Lock()
 
 
+@lru_cache(maxsize=4)
+def _yoshi_tracks(path: str, mtime: float, size: int, banks_id: int, banks) -> frozenset:
+    """Sunshine: sequence indexes whose track 15 is Yoshi's bongo layer (see _held_mute)."""
+    from .banks1 import YOSHI_PERCUSSION
+    from .render import _seq
+    bits = getattr(banks, "seq_swbits", None) or []
+    raw = Path(path).read_bytes()
+    progs = {}
+    for i, (_, off, n) in enumerate(banks.barc[1]):
+        if not (0 < n and off + n <= len(raw)):
+            continue
+        try:
+            seq = _seq(raw[off:off + n], 1, max_seconds=5, loops=1)
+            seq.run()
+        except Exception:                   # noqa: BLE001 - e.g. sound-effect programs
+            continue
+        # the instruments track 15 plays (program changes to 240+ are not instruments)
+        progs[i] = {e.a for e in seq.events if e.track == "root.15" and e.kind == "prog"
+                    and e.a[1] < 240}
+    marked = {i for i in progs if i < len(bits) and bits[i] & YOSHI_PERCUSSION}
+    bongo = set().union(*(progs[i] for i in marked)) if marked else set()
+    return frozenset(i for i, p in progs.items() if i in marked or (p and p <= bongo))
+
+
 def _iglob(d: Path, name: str) -> Optional[Path]:
     """A file in d whose name matches without regard to case."""
     if not d.is_dir():
@@ -192,20 +216,23 @@ class JAudioEngine(Engine):
             return _bankset(str(bankfile), str(_aw_dir(bankfile, path)) if v1 else ""), (1 if v1 else 2)
 
     def _held_mute(self, path: Path, index: int) -> tuple:
-        """Tracks the game keeps muted at the start: in Sunshine, stage music marked with
-        the Yoshi-percussion bit has its drums on track 15, unmuted only while riding Yoshi
-        (MSBgm::setStageBgmYoshiPercussion)."""
+        """Tracks the game keeps muted at the start. Sunshine: Yoshi's bongos sit on track 15,
+        unmuted only while riding Yoshi (MSBgm::setStageBgmYoshiPercussion, for music with
+        the Yoshi-percussion bit). A few songs without the bit (the secret courses, the
+        casino, the hot spring) carry the same bongo layer, so track 15 also stays muted
+        wherever it plays an instrument that track 15 plays in the marked songs."""
         if path.suffix.lower() != ".arc":
             return ()
         try:
             banks, _ = self._banks(path)
-        except Exception:
+            if not getattr(banks, "barc", None):
+                return ()
+            st = path.stat()
+            yoshi = _yoshi_tracks(str(path), st.st_mtime, st.st_size, id(banks), banks)
+        except Exception as e:
+            log.debug("%s: %s", path, e)
             return ()
-        from .banks1 import YOSHI_PERCUSSION
-        bits = getattr(banks, "seq_swbits", None) or []
-        if getattr(banks, "barc", None) and index < len(bits) and bits[index] & YOSHI_PERCUSSION:
-            return ("root.15",)
-        return ()
+        return ("root.15",) if index in yoshi else ()
 
     def _barc(self, path: Path):
         """Sunshine: Seqs/sequence.arc is a raw blob, indexed by the BARC chunk in mSound.aaf.
