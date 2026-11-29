@@ -35,6 +35,7 @@ DEFAULTS = {
         "libretro_systems": {},          # extra console -> libretro system name
         "album_regions": {},             # album key -> release to prefer for that album
     },
+    "playback": {},                      # loops, fixed_s, fade_s, default_s, min_s, max_s
     "replaygain": {
         "mode": "album",                 # off | track | album (only measured albums change)
         "auto_import": True,             # measure an album when it is added to the library
@@ -140,6 +141,16 @@ class Settings:
                 self._check_covers(new)
             elif section == "online":
                 self._check_online(new)
+            elif section == "playback":
+                for k, v in list(new.items()):
+                    if k not in ("loops", "fixed_s", "fade_s", "default_s", "min_s", "max_s"):
+                        raise ValueError(f"unknown playback setting {k}")
+                    if v is None:
+                        new.pop(k)
+                    elif not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v <= 36000:
+                        raise ValueError(f"{k} must be a number of seconds (loops: a count)")
+                if new.get("loops", 1) < 1:
+                    raise ValueError("loops must be at least 1")
             elif section == "replaygain":
                 if new.get("mode") not in ("off", "track", "album"):
                     raise ValueError("replaygain mode must be off, track or album")

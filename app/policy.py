@@ -1,9 +1,11 @@
 """Loop and play-time policy.
 
 Settings are merged in this order (last wins):
-  [defaults] -> [engine.<engine>] -> [ext.<extension>] -> album.toml (album, track) -> query
+  [defaults] -> Settings page -> [engine.<engine>] -> [ext.<extension>]
+  -> album.toml (album, track) -> query
 
 loops    how many times the loop part plays (intro + loops * loop)
+fixed_s  when > 0: looping music and tracks of unknown length play this long instead
 min_s    minimum play time for looping tracks (more loops if needed)
 max_s    maximum play time for any track
 default_s play time when the engine knows nothing about the length
@@ -17,14 +19,25 @@ from typing import Iterator
 
 from engines.base import TrackInfo
 
-KEYS = ("loops", "min_s", "max_s", "default_s", "fade_s")
-BUILTIN = {"loops": 2, "min_s": 30, "max_s": 600, "default_s": 180, "fade_s": 8}
+KEYS = ("loops", "fixed_s", "min_s", "max_s", "default_s", "fade_s")
+BUILTIN = {"loops": 2, "fixed_s": 0, "min_s": 30, "max_s": 600, "default_s": 180, "fade_s": 8}
 
 
-def settings_for(cfg: dict, engine: str, ext: str, query: dict, layers=()) -> dict:
-    """layers = extra layers between extension and query, e.g. [album, track] from album.toml."""
+def defaults(cfg: dict, user: dict | None = None) -> dict:
+    """The library-wide values: built-in, config.toml's [defaults], the Settings page."""
     s = dict(BUILTIN)
-    for layer in (cfg.get("defaults", {}),
+    for layer in (cfg.get("defaults", {}), user or {}):
+        for k in KEYS:
+            if k in layer and layer[k] not in (None, ""):
+                s[k] = float(layer[k])
+    return s
+
+
+def settings_for(cfg: dict, engine: str, ext: str, query: dict, layers=(), user=None) -> dict:
+    """layers = extra layers between extension and query, e.g. [album, track] from album.toml;
+    user = the Settings page's values (after config.toml's [defaults])."""
+    s = dict(BUILTIN)
+    for layer in (cfg.get("defaults", {}), user or {},
                   cfg.get("engine", {}).get(engine, {}),
                   cfg.get("ext", {}).get(ext.lstrip(".").lower(), {}),
                   *layers,
@@ -42,8 +55,21 @@ class Plan:
     reason: str
 
 
+def kind(track: TrackInfo) -> str:
+    """loop: known loop points; fade: a set length with a fade (looping music cut by the
+    ripper); fixed: a set length that simply ends; unknown."""
+    if track.loop_s and track.loop_s > 0:
+        return "loop"
+    if track.length_s and track.length_s > 0:
+        return "fade" if (track.extra or {}).get("fade_at_end") else "fixed"
+    return "unknown"
+
+
 def plan(track: TrackInfo, s: dict) -> Plan:
     mx, mn = s["max_s"], s["min_s"]
+    fixed = s.get("fixed_s", 0) or 0
+    if fixed > 0 and kind(track) in ("loop", "fade", "unknown"):
+        return Plan(fixed, min(s["fade_s"], fixed / 2), f"fixed length {fixed:g}s")
     if track.loop_s and track.loop_s > 0:
         intro = track.intro_s or 0.0
         t = intro + max(1.0, s["loops"]) * track.loop_s

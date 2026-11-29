@@ -23,7 +23,7 @@ from pathlib import Path
 
 log = logging.getLogger("meta")
 
-POLICY_KEYS = ("loops", "min_s", "max_s", "default_s", "fade_s")
+POLICY_KEYS = ("loops", "fixed_s", "min_s", "max_s", "default_s", "fade_s")
 
 # Raised when generation improves. Files that are UNTOUCHED (content matches the
 # checksum on the first line) and have a lower version are regenerated automatically.
@@ -610,7 +610,11 @@ class MetaStore:
                 for key, v in values.items():
                     new = f"{key} = {_tv(v)}"
                     at = next((j for j in range(a + 1, b) if re.match(rf"\s*{key}\s*=", lines[j])), None)
-                    if at is not None:
+                    if v is None:                   # back to the album's / library's value
+                        if at is not None:
+                            del lines[at]
+                            b -= 1
+                    elif at is not None:
                         lines[at] = new
                     else:
                         f_at = next(j for j in range(a + 1, b) if re.match(r"\s*file\s*=", lines[j]))
@@ -618,16 +622,51 @@ class MetaStore:
                         b += 1
                 done = True
                 break
-            if not done:
+            if not done and any(v is not None for v in values.values()):
                 block = ["", "[[track]]", f"file = {_tv(filename)}"]
                 if n_sub > 1:
                     block.append(f"sub = {sub}")
-                lines = lines + block + [f"{k} = {_tv(v)}" for k, v in values.items()]
+                lines = lines + block + [f"{k} = {_tv(v)}" for k, v in values.items() if v is not None]
         text = "\n".join(lines)
         if untouched and not edited:
             first, _, rest = text.partition("\n")
             text = f"{_MARK} {ver} {_sha(rest)}\n" + rest
         tomllib.loads(text.partition("\n")[2])
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(text, "utf-8")
+        tmp.replace(p)
+        self._cache.pop(str(p), None)
+        return True
+
+    def set_album_values(self, album_key: str, values: dict) -> bool:
+        """Sets (or with None removes) keys of the [album] table in album.toml and leaves
+        everything else as it is. The file then counts as edited by hand."""
+        p = self.path_for(album_key)
+        if not p or not p.is_file():
+            return False
+        lines = p.read_text("utf-8").split("\n")
+        a = next((i for i, x in enumerate(lines) if x.strip() == "[album]"), None)
+        if a is None:
+            # before the first [[track]], or at the end
+            at = next((i for i, x in enumerate(lines) if x.lstrip().startswith("[")), len(lines))
+            lines[at:at] = ["[album]", ""]
+            a = at
+        b = next((j for j in range(a + 1, len(lines)) if lines[j].lstrip().startswith("[")), len(lines))
+        while b > a + 1 and not lines[b - 1].strip():
+            b -= 1                                  # new keys go before the blank lines
+        for key, v in values.items():
+            at = next((j for j in range(a + 1, b) if re.match(rf"\s*{key}\s*=", lines[j])), None)
+            if v is None:
+                if at is not None:
+                    del lines[at]
+                    b -= 1
+            elif at is not None:
+                lines[at] = f"{key} = {_tv(v)}"
+            else:
+                lines.insert(b, f"{key} = {_tv(v)}")
+                b += 1
+        text = "\n".join(lines)
+        tomllib.loads(text.partition("\n")[2] if text.startswith(_MARK) else text)
         tmp = p.with_suffix(".tmp")
         tmp.write_text(text, "utf-8")
         tmp.replace(p)

@@ -49,6 +49,7 @@ jobs:
           python tests/test_xsf.py
           python tests/test_gain.py
           python tests/test_meta_m3u.py
+          python tests/test_policy.py
       - name: Compile all modules
         run: python -m compileall -q app tests
 
