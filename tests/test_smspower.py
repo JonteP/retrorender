@@ -76,3 +76,26 @@ r = o.get(rid)
 assert r["state"] == "temporary" and (lib / r["local_dir"] / "01 Title Screen.vgz").is_file(), r
 assert r["tags"] == "PSG"
 print("smspower: ok")
+
+# SMS Power's FM versions use the YM2413, which libgme only stubs: they go to libvgm
+import struct  # noqa: E402
+import tempfile  # noqa: E402
+from engines.vgmfile import parse as parse_vgm  # noqa: E402
+
+
+def vgm(clocks: dict) -> bytes:
+    h = bytearray(0x40)
+    h[0:4] = b"Vgm "
+    struct.pack_into("<II", h, 4, 0x3C + 1, 0x150)
+    for off, clk in clocks.items():
+        struct.pack_into("<I", h, off, clk)
+    struct.pack_into("<I", h, 0x34, 0x0C)
+    return bytes(h) + b"\x66"
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    psg, fm = Path(tmp) / "psg.vgm", Path(tmp) / "fm.vgm"
+    psg.write_bytes(vgm({0x0C: 3579545}))
+    fm.write_bytes(vgm({0x0C: 3579545, 0x10: 3579545}))
+    assert parse_vgm(psg).gme_compatible and not parse_vgm(fm).gme_compatible
+print("ok: ym2413 to libvgm")
