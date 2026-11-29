@@ -128,6 +128,7 @@ class Gain:
         self.errors = 0
         self.last_error = ""
         self.cancel = False
+        self._dirs: dict = {}           # imported folder -> give up after this time
         if self.enabled:
             with cat._lock:
                 cat.db.executescript(SCHEMA)
@@ -212,6 +213,34 @@ class Gain:
         self.enqueue(todo)
         return len(todo)
 
+    def enqueue_dir(self, rel: str):
+        """Measure the albums in a folder just added to the library, once the scan has
+        found them (tried for ten minutes)."""
+        with self._lock:
+            self._dirs[rel.rstrip("/")] = time.time() + 600
+        self._wake.set()
+
+    def _take_dirs(self):
+        with self._lock:
+            dirs = dict(self._dirs)
+        if not dirs:
+            return
+        ix = self.lib.index
+        found: dict = {d: [] for d in dirs}
+        for al in list(ix.albums.values()):
+            s = ix.songs.get(al.songs[0]) if al.songs else None
+            for d in dirs:
+                if s and s.rel.startswith(d + "/"):
+                    found[d].append(al.id)
+        now = time.time()
+        with self._lock:
+            for d, ids in found.items():
+                if ids or dirs[d] < now:
+                    self._dirs.pop(d, None)
+        ids = sorted({a for v in found.values() for a in v})
+        if ids:
+            self.enqueue(ids)
+
     def stop(self):
         with self._lock:
             self._queue.clear()
@@ -226,6 +255,10 @@ class Gain:
         while True:
             self._wake.wait(5)
             self._wake.clear()
+            try:
+                self._take_dirs()
+            except Exception as e:          # noqa: BLE001
+                log.debug("imported folders: %s", e)
             while True:
                 with self._lock:
                     if not self._queue:

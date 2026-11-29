@@ -44,7 +44,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.23.6"
+VERSION = "0.24.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -169,6 +169,8 @@ from gain import Gain, apply as apply_gain  # noqa: E402
 GAIN = Gain(CAT, LIB, song_pcm, SAMPLE_RATE,
             lambda: SETTINGS.get("replaygain").get("mode", "album"))
 WEB.gain = GAIN
+JOSHW.on_import = lambda rel: (GAIN.enqueue_dir(rel)
+                               if SETTINGS.get("replaygain").get("auto_import", True) else None)
 
 
 def _song_id(p: Path, sub: int) -> str:
