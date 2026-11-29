@@ -149,6 +149,28 @@ assert ses.position() >= 42
 ses.repeat = "off"
 time.sleep(2.2); d.finish()
 wait_for(lambda: ses.stopped, "stops at the end without repeat")
+# a DLNA renderer that keeps saying PLAYING after the stream ended: our clock moves on
+class StuckDlna(DlnaDevice):
+    def __init__(self):
+        self.name, self.formats, self.loads, self.status = "stuck", [], [], {}
+
+    def load(self, url, mime, meta, duration):
+        self.loads.append(url)
+
+    def poll(self):
+        return {"state": "PLAYING", "raw": "PLAYING", "uri": self.loads[-1] if self.loads else None}
+
+    def stop(self):
+        pass
+
+
+Session.OVERRUN_S = 0.5
+sd = StuckDlna()
+short = [SimpleNamespace(id=f"t{i}", title=f"T{i}", duration=1) for i in range(2)]
+ss = Session(FakeMgr(), sd, short, 0)
+wait_for(lambda: sd.loads[-1:] == ["http://nas/t1"], "stuck renderer advances by the clock")
+wait_for(lambda: ss.stopped, "and stops after the last track")
+Session.OVERRUN_S = 6.0
 # the session's own clock: runs while PLAYING, holds while paused, and takes a Chromecast's
 # fresh report (position at the moment it was sent) as the truth
 c = Session.__new__(Session)

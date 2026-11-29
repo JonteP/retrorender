@@ -119,7 +119,13 @@ class Session:
             if uri and not _same_url(uri, self.url):
                 continue                    # still the previous track
             state = st.get("state")
+            if st.get("raw") and st.get("raw") != getattr(self, "last_raw", None):
+                log.info("%s: %s at %.1f s", self.dev.name, st["raw"], self.position())
+                self.last_raw = st["raw"]
             self._tick(st)
+            if self._overran(state):
+                log.info("%s: track over by our clock (device still says %s)", self.dev.name, state)
+                return True
             if state in ("PLAYING", "BUFFERING", "PAUSED"):
                 self.seen_playing = True
                 self.error = ""
@@ -140,6 +146,17 @@ class Session:
                     self.stopped = True
                     return False
         return False
+
+    OVERRUN_S = 6.0
+
+    def _overran(self, state) -> bool:
+        """A DLNA renderer that never reports the end: some stay PLAYING or TRANSITIONING
+        after the stream has closed. Our clock knows the track's length (the render is cut
+        there), so a few seconds past it counts as the end. Paused time does not count."""
+        if not isinstance(self.dev, DlnaDevice) or not self.seen_playing:
+            return False
+        dur = getattr(self.song, "duration", 0) or 0
+        return dur > 0 and state != "PAUSED" and self.position() > dur + self.OVERRUN_S
 
     def _tick(self, st: dict):
         """Our own clock for the current track. Devices are poor at telling the position:
