@@ -18,6 +18,9 @@ _EXT = (
     ".bfstm", ".bwav", ".bcwav", ".strm", ".idsp", ".at3", ".at9", ".vag", ".xa",
     ".xwb", ".xwav", ".wem", ".bnk", ".fsb", ".bfwav", ".lopus", ".mus", ".txtp",
     ".sab", ".aus", ".mib", ".nwa", ".ogg", ".ktss", ".acb", ".awb", ".genh",
+    # PS3/PS4/Vita, Xbox 360, more Nintendo and CRI containers
+    ".xvag", ".msf", ".xma", ".xwma", ".opus", ".nus3bank", ".nub", ".hps", ".csmp",
+    ".aax", ".sgd", ".sxd", ".rws",
 )
 
 
