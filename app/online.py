@@ -123,22 +123,38 @@ class JoshwSource:
     name = "joshw"
     label = "joshw.info"
     description = "Rips of console game music: Nintendo, Sega, Sony and more, one archive per game"
+    # the subdomains listed on joshw.info's front page
     SYSTEMS = {
         "nsf": "Nintendo NES", "spc": "Super Nintendo", "usf": "Nintendo 64",
         "gcn": "Nintendo GameCube", "wii": "Nintendo Wii", "wiiu": "Nintendo Wii U",
-        "switch": "Nintendo Switch", "gbs": "Nintendo Game Boy", "gsf": "Game Boy Advance",
-        "2sf": "Nintendo DS", "3ds": "Nintendo 3DS", "smd": "Sega Mega Drive",
-        "ssf": "Sega Saturn", "dsf": "Sega Dreamcast", "psf": "PlayStation",
-        "psf2": "PlayStation 2", "psf3": "PlayStation 3", "psp": "PlayStation Portable",
-        "kss": "MSX", "s98": "PC-98", "pc": "PC", "fmtowns": "FM Towns", "hoot": "Hoot",
+        "gbs": "Nintendo Game Boy", "gsf": "Game Boy Advance",
+        "2sf": "Nintendo DS", "3sf": "Nintendo 3DS", "smd": "Sega Mega Drive",
+        "ssf": "Sega Saturn", "dsf": "Sega Dreamcast", "hes": "PC Engine", "ncd": "Neo Geo CD",
+        "psf": "PlayStation", "psf2": "PlayStation 2", "psf3": "PlayStation 3",
+        "psp": "PlayStation Portable", "vita": "PlayStation Vita",
+        "xbox": "Microsoft Xbox", "x360": "Microsoft Xbox 360", "3do": "3DO",
+        "wsr": "WonderSwan", "kss": "MSX", "s98": "PC-98", "pc": "PC", "fmtowns": "FM Towns",
+        "hoot": "Hoot",
     }
+    # systems saved under an old name in the settings
+    RENAMED = {"3ds": "3sf"}
 
     # the file formats of systems whose rips are in formats not every player knows
     FORMATS = {
         "usf": (".usf", ".miniusf"), "gsf": (".gsf", ".minigsf"), "2sf": (".2sf", ".mini2sf"),
         "psf": (".psf", ".minipsf"), "psf2": (".psf2", ".minipsf2"), "ssf": (".ssf", ".minissf"),
-        "dsf": (".dsf", ".minidsf"), "hoot": (".xml",),
+        "dsf": (".dsf", ".minidsf"), "hoot": (".xml",), "3sf": (".3sf", ".mini3sf"),
+        "wsr": (".wsr", ".miniwsr"),
     }
+
+    def known_systems(self, systems: list) -> list:
+        """Saved systems with old names renamed and ones the site no longer has left out."""
+        out = []
+        for x in systems:
+            x = self.RENAMED.get(x, x)
+            if x in self.platforms and x not in out:
+                out.append(x)
+        return out
 
     def __init__(self, cfg: dict):
         jc = cfg.get("joshw", {})
@@ -459,6 +475,10 @@ class Online:
         for name, sc in (user.get("sources") or {}).items():
             if name in c["sources"] and isinstance(sc, dict):
                 c["sources"][name].update({k: v for k, v in sc.items() if k in ("enabled", "systems")})
+        for name, sc in c["sources"].items():
+            fix = getattr(self.sources.get(name), "known_systems", None)
+            if fix:
+                sc["systems"] = fix(list(sc["systems"]))
         return c
 
     @property
