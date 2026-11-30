@@ -69,6 +69,9 @@ with tempfile.TemporaryDirectory() as tmp:
     f.write_bytes(vgm(vib))
     notes = analyse(f, 5.0)["notes"]
     assert [(n[3], round(n[2], 1)) for n in notes] == [(69, 1.0), (81, 1.0)], notes
+    # the vibrato is in the note's pitch line: swinging between 0 and +1 semitone
+    assert {round(o) for _, o in notes[0][6]} == {0, 1} and len(notes[0][6]) > 20, notes[0]
+    assert len(notes[1]) == 6                     # a steady note has no line
 
 # a quick run C-D-E-G (100 ms each): every step is a note, though D is near C
 run = b""

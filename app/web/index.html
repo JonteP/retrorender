@@ -611,8 +611,10 @@ function studioFrame() {
   if (!d._rng) {
     d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0];
     for (const x of d.notes) {
-      const r = d._rng[x[0]]; r[0] = Math.min(r[0], x[3]); r[1] = Math.max(r[1], x[3]);
-      d._all[0] = Math.min(d._all[0], x[3]); d._all[1] = Math.max(d._all[1], x[3]);
+      let lo = x[3], hi = x[3];
+      if (x[6]) for (const [, o] of x[6]) { lo = Math.min(lo, Math.floor(x[3] + o)); hi = Math.max(hi, Math.ceil(x[3] + o)); }
+      const r = d._rng[x[0]]; r[0] = Math.min(r[0], lo); r[1] = Math.max(r[1], hi);
+      d._all[0] = Math.min(d._all[0], lo); d._all[1] = Math.max(d._all[1], hi);
     }
   }
   const css = getComputedStyle(document.body);
@@ -626,24 +628,32 @@ function studioFrame() {
   }
   const level = new Array(n).fill(0);
   for (const x of d.notes) {
-    const [c, st, len, key, vel, inst] = x;
+    const [c, st, len, key, vel, inst, line] = x;
     if (st > t1 || st + len < t0 || studio.hidden.has(c)) continue;
-    let y, h;
+    // y of a (fractional) key, and the bar height
+    let yOf, h;
     if (lanes) {
       const [lo, hi] = d._rng[c], span = Math.max(1, hi - lo + 1), pad = 3;
       h = Math.max(2, Math.min(8, (lh - 2 * pad) / span));
-      y = c * lh + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - key) / (hi - lo) : 0.5);
+      yOf = (k) => c * lh + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
     } else {
-      const [lo, hi] = d._all; h = H / Math.max(1, hi - lo + 1); y = H - (key - lo + 1) * h;
+      const [lo, hi] = d._all; h = H / Math.max(1, hi - lo + 1);
+      yOf = (k) => H - (k - lo + 1) * h;
     }
-    const x0 = px + (st - pos) * pps, w = Math.max(2, len * pps - 1);
+    const x0 = px + (st - pos) * pps, x1 = x0 + Math.max(2, len * pps - 1);
     const active = st <= pos && pos < st + len;
     if (active) level[c] = Math.max(level[c], vel);
     const muted = studioMuted(d.channels[c]);
     // colour of the channel; instruments as shades of it
     const light = (active ? 72 : 58) - (inst % 3) * 9;
     g.fillStyle = `hsla(${hue(c)},65%,${light}%,${muted ? 0.18 : 0.35 + 0.65 * vel / 127})`;
-    g.fillRect(x0, y, w, h);
+    if (!line) { g.fillRect(x0, yOf(key), x1 - x0, h); continue; }
+    // the pitch as it moves: the bar follows it, step by step
+    for (let i = 0; i < line.length; i++) {
+      const a = x0 + line[i][0] * pps, b = i + 1 < line.length ? x0 + line[i + 1][0] * pps : x1;
+      if (b < 0 || a > W) continue;
+      g.fillRect(a, yOf(key + line[i][1]), Math.max(1, b - a), h);
+    }
   }
   g.fillStyle = css.getPropertyValue("--accent") || "#f5b942";
   g.fillRect(px, 0, 1.5, H);
