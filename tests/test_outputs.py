@@ -112,8 +112,9 @@ class FakeMgr:
     def pick_format(self, dev):
         return "flac"
 
-    def url_and_meta(self, s, dev, fmt, start=0.0):
-        return f"http://nas/{s.id}" + (f"?start={start:g}" if start else ""), {}
+    def url_and_meta(self, s, dev, fmt, start=0.0, mute=None):
+        return (f"http://nas/{s.id}" + (f"?start={start:g}" if start else "")
+                + (f"&mute={','.join(mute)}" if mute is not None else "")), {}
 
 
 def wait_for(cond, what):

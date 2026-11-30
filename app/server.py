@@ -19,6 +19,7 @@ GET /rest/...                           Subsonic API (Music Assistant, Subsonic 
 from __future__ import annotations
 
 import itertools
+import dataclasses
 import json
 import logging
 import os
@@ -44,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.27.0"
+VERSION = "0.28.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -173,6 +174,18 @@ JOSHW.on_import = lambda rel: (GAIN.enqueue_dir(rel)
                                if SETTINGS.get("replaygain").get("auto_import", True) else None)
 
 
+_STUDIO: dict = {}                      # (path, index, mtime, size, seconds) -> analysis
+
+
+def _studio_cached(path: str, index: int, mtime: float, size: int, seconds: float, eng, t):
+    key = (path, index, mtime, size, seconds)
+    if key not in _STUDIO:
+        if len(_STUDIO) >= 16:
+            _STUDIO.pop(next(iter(_STUDIO)))
+        _STUDIO[key] = eng.analyse(Path(path), t, seconds)
+    return _STUDIO[key]
+
+
 def _song_id(p: Path, sub: int) -> str:
     from library import _id
     try:
@@ -257,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.info(q)
             if route == "/render":
                 return self.render(q)
+            if route == "/studio":
+                return self.studio(q)
             if route.startswith("/art/"):
                 return self.art(route[5:])
             if route == "/m3u":
@@ -348,9 +363,23 @@ class Handler(BaseHTTPRequestHandler):
         if not head:
             self.wfile.write(data)
 
+    def studio(self, q):
+        """What a track plays, per channel, for the studio view (None if the engine
+        cannot tell). Cached per file version and play time."""
+        p = self._resolve(q["path"])
+        eng, t, s, _, _ = LIB.resolve(p, int(q.get("sub", 0)), {})
+        pl = plan(t, s)
+        if not getattr(eng, "analyse", None):
+            return self._json({"engine": eng.name, "supported": False})
+        st = p.stat()
+        d = _studio_cached(str(p), t.index, st.st_mtime, st.st_size, round(pl.seconds, 2), eng, t)
+        return self._json(dict(d, engine=eng.name, supported=True))
+
     def render(self, q, head: bool = False):
         p = self._resolve(q["path"])
         eng, t, s, _, _ = LIB.resolve(p, int(q.get("sub", 0)), q)
+        if "mute" in q:                         # channels muted in the studio view
+            t = dataclasses.replace(t, extra=dict(t.extra or {}, mute=[m for m in q["mute"].split(",") if m]))
         JOSHW.played(str(p.relative_to(LIBRARY)))
         pl = plan(t, s)
         total = int(pl.seconds * SAMPLE_RATE)

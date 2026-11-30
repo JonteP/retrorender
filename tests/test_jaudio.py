@@ -176,4 +176,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [eng._held_mute(seqarc, i) for i in (1, 2, 3, 4)] == [(), ("root.15",), ("root.15",), ()]
     assert eng.voices(seqarc, tr[2]) == ["root"], eng.voices(seqarc, tr[2])
     assert len(b"".join(eng.render(seqarc, tr[2], 4410))) == 4410 * 4
+    # studio view: channels with notes, the held-muted one flagged; the listener's mute
+    # list (track.extra["mute"]) replaces the game's
+    st = eng.analyse(seqarc, tr[2], 10.0)
+    assert [(c["id"], c["name"], c["muted"]) for c in st["channels"]] == [
+        ("root", "Main", False), ("root.15", "Track 15", True)], st["channels"]
+    assert [(n[0], n[3]) for n in st["notes"]] == [(0, 0x3C), (1, 0x40)], st["notes"]
+    assert st["instruments"][st["notes"][1][5]]["name"] == "Bank 0 · Prog 120"
+    from engines.base import TrackInfo as TI  # noqa: E402
+    assert eng._mute(seqarc, tr[2]) == ("root.15",)
+    assert eng._mute(seqarc, TI(index=2, title="", extra={"mute": []})) == ()
+    assert eng._mute(seqarc, TI(index=2, title="", extra={"mute": ["root"]})) == ("root",)
 print("ok: sunshine")

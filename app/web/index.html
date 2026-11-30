@@ -158,6 +158,33 @@
   .player .ctl button.on { color: var(--accent); border-color: var(--accent); }
   .ic { width: 16px; height: 16px; vertical-align: -3px; }
   .player .ctl .badge { font-size: 11px; color: var(--muted); margin-left: 2px; }
+  .player .studiobtn { flex: none; padding: 4px 8px; font-size: 12px; }
+  .studio { position: fixed; left: 0; right: 0; bottom: 65px; height: 46vh; z-index: 6;
+    background: var(--panel); border-top: 1px solid var(--line); display: flex; flex-direction: column;
+    box-shadow: 0 -8px 24px rgba(0,0,0,.35); }
+  .studio[hidden] { display: none; }
+  .studio .shead { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  .studio .shead button { padding: 3px 10px; font-size: 12px; }
+  .studio .seg { display: flex; }
+  .studio .seg button { border-radius: 0; }
+  .studio .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .studio .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+  .studio .seg button.on { color: var(--accent); border-color: var(--accent); position: relative; }
+  .studio .sbody { flex: 1; overflow-y: auto; min-height: 0; }
+  .studio .sgrid { display: grid; grid-template-columns: 230px 1fr; min-height: 100%; }
+  .studio .schans { border-right: 1px solid var(--line); }
+  .studio .sch { display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--line);
+    font-size: 12px; overflow: hidden; box-sizing: border-box; }
+  .studio .sch .sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  .studio .sch .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .studio .sch .nm small { color: var(--muted); }
+  .studio .sch .lvl { width: 28px; height: 4px; background: var(--panel2); border-radius: 2px; overflow: hidden; flex: none; }
+  .studio .sch .lvl i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .studio .sch button { padding: 1px 6px; font-size: 11px; min-width: 22px; }
+  .studio .sch button.on { color: var(--accent); border-color: var(--accent); }
+  .studio .sch.off .nm { opacity: .45; }
+  .studio canvas { width: 100%; display: block; }
+  .studio .sempty { padding: 24px; color: var(--muted); }
   .qpanel { position: fixed; right: 0; top: 57px; bottom: 65px; width: min(400px, 100vw); z-index: 7;
     background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column;
     box-shadow: -8px 0 24px rgba(0,0,0,.35); }
@@ -267,7 +294,18 @@
 </header>
 <main id="view"><p class="muted">Loading…</p></main>
 
+<section class="studio" id="studio" hidden>
+  <div class="shead">
+    <b>Studio</b><span class="muted" id="sInfo"></span><span style="flex:1"></span>
+    <div class="seg"><button id="sLanes" class="on">Lanes</button><button id="sRoll">Roll</button></div>
+    <button id="sClose" title="Close">▼</button>
+  </div>
+  <div class="sbody" id="sBody">
+    <div class="sgrid" id="sGrid"><div class="schans" id="sChans"></div><canvas id="sCanvas"></canvas></div>
+  </div>
+</section>
 <div class="player">
+  <button class="studiobtn" id="pStudio" title="Studio: what each channel plays">▲</button>
   <div class="nowcover" id="nowcover" hidden></div>
   <div class="now" id="now" title="Go to the album"><span class="muted">Not playing</span></div>
   <div class="ctl">
@@ -296,6 +334,9 @@
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
+// studio view state (used by the player from the start)
+const studioMute = {};          // song id -> [muted channel ids]; absent = the game's defaults
+const studio = { data: null, song: null, view: "lanes", hidden: new Set(), raf: 0, secs: 8, laneH: 34 };
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (s) => { s = Math.round(s || 0); const m = Math.floor(s / 60);
@@ -363,6 +404,7 @@ function shuffleArr(a) {
 
 function setNow(t, extra = "") {
   playingId = t ? t.id : null;
+  studioTrack(t);
   $("#now").innerHTML = t
     ? `<b>${esc(t.title)}</b> <span class="muted">· ${esc([t.album, t.platform].filter(Boolean).join(" · "))}${extra}</span>`
     : `<span class="muted">Not playing</span>`;
@@ -463,13 +505,175 @@ function cycleRepeat() {
   if (isRemote()) remote("repeat", repeat);
 }
 
+// studio: what each channel plays, drawn as it plays; mute per channel
+function playPos() {
+  if (!isRemote()) return localOffset + audioEl.currentTime;
+  if (!rPos) return 0;
+  return rPos.pos + (rPos.playing ? (Date.now() - rPos.at) / 1000 : 0);
+}
+const hue = (i) => (i * 137.508) % 360;
+function studioMuted(ch) {
+  const m = studioMute[studio.song?.id];
+  return m ? m.includes(ch.id) : !!ch.muted;
+}
+async function studioTrack(t) {
+  if ($("#studio").hidden) { studio.song = t; studio.data = null; return; }
+  if (studio.song && t && studio.song.id === t.id && studio.data) return;
+  studio.song = t; studio.data = null; studio.hidden = new Set();
+  studioDraw();
+  if (!t) return;
+  try {
+    const r = await fetch(`/studio?path=${encodeURIComponent(t.file)}&sub=${t.sub}`);
+    const d = await r.json();
+    if (studio.song !== t) return;
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    studio.data = d;
+    studioDraw();
+  } catch (e) { if (studio.song === t) { studio.data = { error: e.message }; studioDraw(); } }
+}
+function studioDraw() {
+  const d = studio.data, t = studio.song, list = $("#sChans");
+  $("#sInfo").textContent = t ? `${t.title}${d && d.engine ? " · " + d.engine : ""}` : "";
+  if (!t || !d || d.error || !d.supported) {
+    $("#sGrid").style.display = "none";
+    let msg = !t ? "Nothing playing." : !d ? "Reading the track…" : d.error ? `Could not read it: ${esc(d.error)}`
+      : `No channel view for this format (${esc(d.engine)}) yet.`;
+    let e = $("#sEmpty");
+    if (!e) { e = document.createElement("div"); e.id = "sEmpty"; e.className = "sempty"; $("#sBody").prepend(e); }
+    e.innerHTML = msg; e.hidden = false;
+    return;
+  }
+  if ($("#sEmpty")) $("#sEmpty").hidden = true;
+  $("#sGrid").style.display = "";
+  const lanes = studio.view === "lanes";
+  const avail = $("#sBody").clientHeight;
+  studio.laneH = lanes ? Math.max(30, Math.floor(avail / Math.max(1, d.channels.length))) : 30;
+  list.innerHTML = d.channels.map((c, i) => {
+    const insts = [...new Set(d.notes.filter((n) => n[0] === i).map((n) => n[5]))];
+    const inst = insts.length ? d.instruments[insts[0]] : null;
+    const label = inst ? `${inst.name}${insts.length > 1 ? ` +${insts.length - 1}` : ""}` : "";
+    const tip = insts.map((k) => d.instruments[k].name + (d.instruments[k].source ? ` (${d.instruments[k].source})` : "")).join("\n");
+    return `<div class="sch ${studioMuted(c) ? "off" : ""}" data-i="${i}" style="height:${studio.laneH}px" title="${esc(tip)}">
+      <span class="sw" style="background:hsl(${hue(i)},65%,60%)"></span>
+      <span class="nm">${esc(c.name)} <small>${esc(label)}</small></span>
+      <span class="lvl"><i></i></span>
+      <button class="mute ${studioMuted(c) ? "on" : ""}" title="Mute">M</button>
+      <button class="vis ${studio.hidden.has(i) ? "" : "on"}" title="Show / hide">◉</button></div>`;
+  }).join("");
+  list.querySelectorAll(".sch").forEach((row) => {
+    const i = +row.dataset.i;
+    row.querySelector(".mute").onclick = () => studioToggleMute(i);
+    row.querySelector(".vis").onclick = () => {
+      studio.hidden.has(i) ? studio.hidden.delete(i) : studio.hidden.add(i);
+      studioDraw();
+    };
+  });
+  const cv = $("#sCanvas");
+  cv.style.height = (lanes ? studio.laneH * d.channels.length : Math.max(avail, 200)) + "px";
+  if (!studio.raf) studio.raf = requestAnimationFrame(studioFrame);
+}
+async function studioToggleMute(i) {
+  const d = studio.data, t = studio.song;
+  if (!d || !t) return;
+  const now = new Set(d.channels.filter((c) => studioMuted(c)).map((c) => c.id));
+  const id = d.channels[i].id;
+  now.has(id) ? now.delete(id) : now.add(id);
+  studioMute[t.id] = [...now];
+  studioDraw();
+  if (playingId !== t.id) return;
+  if (isRemote()) {
+    try { await post(`outputs/${encodeURIComponent(target)}/mute`, { value: { song: t.id, mute: studioMute[t.id] } }); pollRemote(); }
+    catch (e) { toast(e.message, true); }
+  } else if ($("#audio").src) {
+    const wasPaused = $("#audio").paused;
+    startLocal(playPos());
+    if (wasPaused) $("#audio").pause();
+  }
+}
+function studioFrame() {
+  studio.raf = 0;
+  if ($("#studio").hidden) return;
+  studio.raf = requestAnimationFrame(studioFrame);
+  const d = studio.data, cv = $("#sCanvas");
+  if (!d || !d.supported || !d.channels) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const pos = playPos(), pps = W / studio.secs, px = W * 0.25;
+  const t0 = pos - px / pps, t1 = pos + (W - px) / pps;
+  const lanes = studio.view === "lanes", n = d.channels.length, lh = studio.laneH;
+  // key ranges: per lane, or one for the roll
+  if (!d._rng) {
+    d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0];
+    for (const x of d.notes) {
+      const r = d._rng[x[0]]; r[0] = Math.min(r[0], x[3]); r[1] = Math.max(r[1], x[3]);
+      d._all[0] = Math.min(d._all[0], x[3]); d._all[1] = Math.max(d._all[1], x[3]);
+    }
+  }
+  const css = getComputedStyle(document.body);
+  g.strokeStyle = css.getPropertyValue("--line") || "#333";
+  g.lineWidth = 1;
+  if (lanes) for (let i = 1; i < n; i++) { g.beginPath(); g.moveTo(0, i * lh + .5); g.lineTo(W, i * lh + .5); g.stroke(); }
+  else {
+    const [lo, hi] = d._all, kh = H / Math.max(1, hi - lo + 1);
+    g.fillStyle = "rgba(255,255,255,.03)";
+    for (let k = lo; k <= hi; k++) if ([1, 3, 6, 8, 10].includes(k % 12)) g.fillRect(0, H - (k - lo + 1) * kh, W, kh);
+  }
+  const level = new Array(n).fill(0);
+  for (const x of d.notes) {
+    const [c, st, len, key, vel, inst] = x;
+    if (st > t1 || st + len < t0 || studio.hidden.has(c)) continue;
+    let y, h;
+    if (lanes) {
+      const [lo, hi] = d._rng[c], span = Math.max(1, hi - lo + 1), pad = 3;
+      h = Math.max(2, Math.min(8, (lh - 2 * pad) / span));
+      y = c * lh + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - key) / (hi - lo) : 0.5);
+    } else {
+      const [lo, hi] = d._all; h = H / Math.max(1, hi - lo + 1); y = H - (key - lo + 1) * h;
+    }
+    const x0 = px + (st - pos) * pps, w = Math.max(2, len * pps - 1);
+    const active = st <= pos && pos < st + len;
+    if (active) level[c] = Math.max(level[c], vel);
+    const muted = studioMuted(d.channels[c]);
+    const hh = lanes ? hue(inst + 3) : hue(c);
+    g.fillStyle = `hsla(${hh},65%,${active ? 70 : 58}%,${muted ? 0.18 : 0.35 + 0.65 * vel / 127})`;
+    g.fillRect(x0, y, w, h);
+  }
+  g.fillStyle = css.getPropertyValue("--accent") || "#f5b942";
+  g.fillRect(px, 0, 1.5, H);
+  document.querySelectorAll("#sChans .sch").forEach((row, i) => {
+    const b = row.querySelector(".lvl i");
+    if (b) b.style.width = (studioMuted(d.channels[i]) ? 0 : (100 * level[i] / 127)) + "%";
+  });
+}
+function studioOpen(on) {
+  $("#studio").hidden = !on;
+  $("#pStudio").textContent = on ? "▼" : "▲";
+  $("#studio").style.bottom = $(".player").offsetHeight + "px";
+  if (on) { const t = studio.song || queue[qi] || null; studio.data = null; studio.song = null; studioTrack(playingId ? t : null); }
+}
+$("#pStudio").onclick = () => studioOpen($("#studio").hidden);
+$("#sClose").onclick = () => studioOpen(false);
+$("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioDraw(); };
+$("#sRoll").onclick = () => { studio.view = "roll"; $("#sRoll").classList.add("on"); $("#sLanes").classList.remove("on"); studioDraw(); };
+$("#sCanvas").addEventListener("wheel", (e) => {
+  if (!e.ctrlKey && !e.altKey) return;
+  e.preventDefault();
+  studio.secs = Math.max(2, Math.min(40, studio.secs * (e.deltaY > 0 ? 1.15 : 1 / 1.15)));
+}, { passive: false });
+window.addEventListener("resize", () => { if (!$("#studio").hidden) { $("#studio").style.bottom = $(".player").offsetHeight + "px"; studioDraw(); } });
+
 // this browser
 let localOffset = 0;            // a jump in the browser: the stream starts this far in
 function startLocal(start = 0) {
   const a = $("#audio"), t = queue[qi];
   if (!t) return;
   localOffset = start;
-  a.src = t.render + (start ? `&start=${start.toFixed(1)}` : ""); a.play().catch(() => {});
+  const m = studioMute[t.id];
+  a.src = t.render + (start ? `&start=${start.toFixed(1)}` : "")
+    + (m ? `&mute=${encodeURIComponent(m.join(","))}` : ""); a.play().catch(() => {});
   setNow(t);
 }
 // a track that cannot start: ask the server why instead of skipping on in silence

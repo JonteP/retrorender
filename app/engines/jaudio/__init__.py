@@ -289,6 +289,21 @@ class JAudioEngine(Engine):
             out.append(t)
         return out
 
+    def _mute(self, path: Path, track: TrackInfo) -> tuple:
+        """Muted tracks: the listener's choice from the studio view (track.extra['mute'],
+        which then replaces the game's defaults), else the game's held mutes."""
+        m = (track.extra or {}).get("mute")
+        return tuple(m) if m is not None else self._held_mute(path, track.index)
+
+    def analyse(self, path: Path, track: TrackInfo, seconds: float) -> dict:
+        from .render import notes
+        banks, version = self._banks(path)
+        data = next((d for i, _, d in self._sequences(path) if i == track.index), None)
+        if data is None:
+            raise EngineError(f"sequence {track.index} not found in {path.name}")
+        return notes(data, version=version, seconds=seconds, bankset=banks,
+                     held_mute=self._held_mute(path, track.index))
+
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         import numpy as np
         from .render import stream
@@ -299,7 +314,7 @@ class JAudioEngine(Engine):
         left = frames
         for chunk in stream(data, banks, self.sample_rate, frames / self.sample_rate + 0.05,
                             fx_send=self.fx_send, version=version,
-                            held_mute=self._held_mute(path, track.index)):
+                            held_mute=self._mute(path, track)):
             pcm = (np.clip(chunk, -1, 1) * 32767).astype("<i2")[:left]
             left -= len(pcm)
             yield pcm.tobytes()
