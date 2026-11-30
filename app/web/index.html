@@ -640,8 +640,9 @@ function studioFrame() {
     const active = st <= pos && pos < st + len;
     if (active) level[c] = Math.max(level[c], vel);
     const muted = studioMuted(d.channels[c]);
-    const hh = lanes ? hue(inst + 3) : hue(c);
-    g.fillStyle = `hsla(${hh},65%,${active ? 70 : 58}%,${muted ? 0.18 : 0.35 + 0.65 * vel / 127})`;
+    // colour of the channel; instruments as shades of it
+    const light = (active ? 72 : 58) - (inst % 3) * 9;
+    g.fillStyle = `hsla(${hue(c)},65%,${light}%,${muted ? 0.18 : 0.35 + 0.65 * vel / 127})`;
     g.fillRect(x0, y, w, h);
   }
   g.fillStyle = css.getPropertyValue("--accent") || "#f5b942";

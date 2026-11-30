@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.28.2"
+VERSION = "0.29.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -373,6 +373,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"engine": eng.name, "supported": False})
         st = p.stat()
         d = _studio_cached(str(p), t.index, st.st_mtime, st.st_size, round(pl.seconds, 2), eng, t)
+        if d is None:                               # e.g. a VGM whose chips have no decoder yet
+            return self._json({"engine": eng.name, "supported": False})
         return self._json(dict(d, engine=eng.name, supported=True))
 
     def render(self, q, head: bool = False):
