@@ -171,7 +171,10 @@
   .studio .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
   .studio .seg button.on { color: var(--accent); border-color: var(--accent); position: relative; }
   .studio .sbody { flex: 1; overflow-y: auto; min-height: 0; }
-  .studio .sgrid { display: grid; grid-template-columns: min(460px, 40vw) 1fr; min-height: 100%; }
+  .studio .sgrid { display: grid; grid-template-columns: var(--chw, 230px) 1fr; min-height: 100%; }
+  .studio .schans { position: relative; }
+  .studio .sresize { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 1; }
+  .studio .sresize:hover, .studio .sresize.on { background: var(--accent); opacity: .35; }
   .studio .schans { border-right: 1px solid var(--line); }
   .studio .sch { display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid var(--line);
     font-size: 12px; overflow: hidden; box-sizing: border-box; }
@@ -301,7 +304,7 @@
     <button id="sClose" title="Close">▼</button>
   </div>
   <div class="sbody" id="sBody">
-    <div class="sgrid" id="sGrid"><div class="schans" id="sChans"></div><canvas id="sCanvas"></canvas></div>
+    <div class="sgrid" id="sGrid"><div class="schans"><div id="sChans"></div><div class="sresize" id="sResize" title="Drag to resize"></div></div><canvas id="sCanvas"></canvas></div>
   </div>
 </section>
 <div class="player">
@@ -654,6 +657,24 @@ function studioOpen(on) {
   $("#studio").style.bottom = $(".player").offsetHeight + "px";
   if (on) { const t = studio.song || queue[qi] || null; studio.data = null; studio.song = null; studioTrack(playingId ? t : null); }
 }
+// the channel column: drag its right edge; the width is remembered
+(() => {
+  const grid = $("#sGrid"), h = $("#sResize");
+  const set = (w) => grid.style.setProperty("--chw", Math.round(Math.max(160, Math.min(w, window.innerWidth * 0.7))) + "px");
+  const saved = store.get("studio:chw", 0);
+  if (saved) set(saved);
+  h.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); h.setPointerCapture(e.pointerId); h.classList.add("on");
+    const x0 = e.clientX, w0 = $("#sChans").parentElement.getBoundingClientRect().width;
+    const move = (ev) => set(w0 + ev.clientX - x0);
+    const up = () => {
+      h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.classList.remove("on");
+      store.set("studio:chw", $("#sChans").parentElement.getBoundingClientRect().width);
+    };
+    h.addEventListener("pointermove", move); h.addEventListener("pointerup", up);
+  });
+  h.ondblclick = () => { grid.style.removeProperty("--chw"); store.set("studio:chw", 0); };
+})();
 $("#pStudio").onclick = () => studioOpen($("#studio").hidden);
 $("#sClose").onclick = () => studioOpen(false);
 $("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioDraw(); };
