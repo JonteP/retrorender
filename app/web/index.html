@@ -51,6 +51,13 @@
   .chip.bad { border-color: #7a3b37; color: var(--bad); }
   .chip.warn { border-color: #6d5520; color: var(--accent); }
   button.chip { cursor: pointer; font: inherit; font-size: inherit; }
+  .pbmodes { display: grid; gap: 8px; }
+  .pbrow { display: flex; align-items: center; gap: 10px; min-height: 34px; }
+  .pbrow > span { min-width: 110px; }
+  .pbrow input[type=radio] { margin: 0; width: 16px; height: 16px; }
+  .pbrow.plain > span { min-width: 136px; }        /* lines up with the rows that have a radio */
+  .pbrow input[type=number], .pbrow input[type=text] { width: 80px; }
+  .pbrow input:disabled { opacity: .35; }
   button.chip.dim { color: var(--muted); }
   a.button, label.button { text-decoration: none; display: inline-block; }
   button, a.button, label.button { font: inherit; color: var(--text); background: var(--panel2);
@@ -709,15 +716,29 @@ const secsOf = (txt) => {
 function playbackFields(cur, inh, inherit) {
   const mode = cur.fixed_s > 0 ? "fixed" : ("fixed_s" in cur || "loops" in cur || !inherit ? "loops" : "inherit");
   const im = inh.fixed_s > 0 ? `fixed ${mmss(inh.fixed_s)}` : `${inh.loops} loops`;
-  return `<div class="opts">
-      ${inherit ? `<label><input type="radio" name="pbm" value="inherit" ${mode === "inherit" ? "checked" : ""}> Inherit (${esc(im)})</label>` : ""}
-      <label><input type="radio" name="pbm" value="loops" ${mode === "loops" ? "checked" : ""}> Loops</label>
-      <label><input type="radio" name="pbm" value="fixed" ${mode === "fixed" ? "checked" : ""}> Fixed length</label></div>
-    <div class="row" style="gap:12px;margin-top:12px;flex-wrap:wrap">
-      <label>Loops <input type="number" id="pbLoops" min="1" step="1" style="width:70px" value="${cur.loops ?? (inherit ? "" : inh.loops)}" placeholder="${inh.loops}"></label>
-      <label>Length <input type="text" id="pbFixed" style="width:70px" value="${mmss(cur.fixed_s ?? (inherit ? 0 : inh.fixed_s))}" placeholder="${mmss(inh.fixed_s) || "3:00"}"></label>
-      <label>Fade (s) <input type="number" id="pbFade" min="0" step="1" style="width:70px" value="${cur.fade_s ?? (inherit ? "" : inh.fade_s)}" placeholder="${inh.fade_s}"></label>
-    </div>`;
+  const r = (v, label, input) => `<label class="pbrow"><input type="radio" name="pbm" value="${v}" ${mode === v ? "checked" : ""}>
+      <span>${label}</span>${input || ""}</label>`;
+  return `<div class="pbmodes">
+      ${inherit ? r("inherit", `Inherit <span class="muted">(${esc(im)})</span>`) : ""}
+      ${r("loops", "Loops", `<input type="number" id="pbLoops" min="1" step="1" value="${cur.loops ?? inh.loops}">`)}
+      ${r("fixed", "Fixed length", `<input type="text" id="pbFixed" value="${mmss(cur.fixed_s || (inherit ? 0 : inh.fixed_s)) || mmss(inh.fixed_s) || "3:00"}">`)}
+    </div>
+    <label class="pbrow plain" style="margin-top:14px"><span>Fade (s)</span>
+      <input type="number" id="pbFade" min="0" step="1" value="${cur.fade_s ?? (inherit ? "" : inh.fade_s)}" placeholder="${inh.fade_s}"></label>`;
+}
+// only the chosen mode's number can be edited
+function playbackBind() {
+  const sync = () => {
+    const m = (document.querySelector("[name=pbm]:checked") || {}).value;
+    $("#pbLoops").disabled = m !== "loops";
+    $("#pbFixed").disabled = m !== "fixed";
+  };
+  document.querySelectorAll("[name=pbm]").forEach((r) => (r.onchange = () => {
+    sync();
+    const i = r.value === "loops" ? $("#pbLoops") : r.value === "fixed" ? $("#pbFixed") : null;
+    if (i) { i.focus(); i.select(); }
+  }));
+  sync();
 }
 function playbackValues(inherit) {
   const mode = (document.querySelector("[name=pbm]:checked") || {}).value || "loops";
@@ -738,6 +759,7 @@ function playbackDialog(title, cur, inh, url) {
     <div class="row" style="justify-content:flex-end;margin-top:16px">
       <button id="pbReset">Reset</button><span style="flex:1"></span>
       <button onclick="closeModal()">Cancel</button><button class="primary" id="go">Save</button></div>`);
+  playbackBind();
   const send = async (vals) => {
     try { await post(url, vals); closeModal(); toast("Saved"); route(); } catch (e) { toast(e.message, true); }
   };
@@ -1637,9 +1659,8 @@ async function viewSettings(v) {
     ${s.playback ? `<section class="card" style="max-width:760px;margin-top:20px">
       <h2>Playback</h2>
       ${playbackFields({ ...s.playback.config, ...s.playback.values }, s.playback.config, false)}
-      <div class="row" style="gap:12px;margin-top:12px">
-        <label>Unknown length <input type="text" id="pbDefault" style="width:70px"
-          value="${mmss((s.playback.values.default_s ?? s.playback.config.default_s))}"></label></div>
+      <label class="pbrow plain"><span>Unknown length</span><input type="text" id="pbDefault"
+          value="${mmss((s.playback.values.default_s ?? s.playback.config.default_s))}"></label>
       <div class="row" style="margin-top:16px"><span style="flex:1"></span>
         <button class="primary" id="pbSave" ${s.writable ? "" : "disabled"}>Save</button></div>
     </section>` : ""}
@@ -1732,6 +1753,7 @@ async function viewSettings(v) {
     "covers you picked or made stay.") && fetchNow(true)();
   if (s.online && s.online.available) settingsOnline(s);
   if (s.replaygain && s.replaygain.status.enabled) settingsGain(s);
+  if (s.playback) playbackBind();
   if (s.playback) $("#pbSave").onclick = async () => {
     try {
       const v = playbackValues(false), d = secsOf($("#pbDefault").value);
