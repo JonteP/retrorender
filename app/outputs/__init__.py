@@ -70,7 +70,8 @@ class Session:
         s = self.song
         fmt = self.mgr.pick_format(self.dev)
         start, self.seek_to = getattr(self, "seek_to", 0.0), 0.0
-        url, meta = self.mgr.url_and_meta(s, self.dev, fmt, start)
+        url, meta = self.mgr.url_and_meta(s, self.dev, fmt, start,
+                                          mute=getattr(self, "mutes", {}).get(s.id))
         mime = next((m for m in self.dev.formats if m in FORMATS[fmt]), MIME[fmt])
         log.info("%s: playing %s (%s)", self.dev.name, s.title, fmt)
         self.seen_playing = False
@@ -314,11 +315,13 @@ class Outputs:
                 return fmt
         return "mp3"
 
-    def url_and_meta(self, song, dev, fmt, start: float = 0.0):
+    def url_and_meta(self, song, dev, fmt, start: float = 0.0, mute=None):
         base = self.base_url(dev)
         url = f"{base}/render?path={quote(song.rel)}&sub={song.sub}&fmt={fmt}"
         if start > 0:
             url += f"&start={start:.1f}"
+        if mute is not None:                    # channels muted in the studio view
+            url += "&mute=" + quote(",".join(mute))
         al = self.lib.index.albums.get(song.album_id)
         from library import UNKNOWN
         artist = "" if song.artist == UNKNOWN else song.artist
@@ -385,6 +388,14 @@ class Outputs:
             s.goto(int(value))
         elif action == "seek" and s and value is not None:
             s.seek(float(value))
+        elif action == "mute" and s and isinstance(value, dict):
+            # {song, mute: [channel ids] or null}: the track again from where it is
+            if not hasattr(s, "mutes"):
+                s.mutes = {}
+            m = value.get("mute")
+            s.mutes[str(value.get("song"))] = [str(x) for x in m] if isinstance(m, list) else None
+            if s.song is not None and s.song.id == str(value.get("song")):
+                s.seek(s.position())
         elif action == "repeat" and s and value in ("off", "all", "one"):
             s.repeat = value
         elif action == "volume" and value is not None:

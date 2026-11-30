@@ -81,3 +81,9 @@ class Engine:
 
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         raise NotImplementedError
+
+    # The studio view: what plays, per channel. None = the engine cannot tell.
+    # {"channels": [{"id", "name", "muted"}], "notes": [[channel, start s, length s, key,
+    #  velocity 0-127, instrument]], "instruments": [{"name", "source"}], "seconds"}
+    # Channels muted by the listener reach render() as track.extra["mute"] (channel ids).
+    analyse = None

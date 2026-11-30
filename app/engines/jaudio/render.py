@@ -17,6 +17,8 @@ from __future__ import annotations
 import math
 from typing import Iterator, Optional
 
+from pathlib import Path
+
 import numpy as np
 
 from .banks import BankSet, decode
@@ -271,6 +273,83 @@ def _muted(track: str, mute: set, held: tuple) -> bool:
     """A track is silent if it is a marker track, or it or a parent is held muted
     (the game's TTrack mute, e.g. Sunshine's Yoshi drums on track 15)."""
     return track in mute or any(track == h or track.startswith(h + ".") for h in held)
+
+
+def channel_label(track: str) -> str:
+    """'root' -> 'Main', 'root.15' -> 'Track 15', 'root.3.1' -> 'Track 3.1'."""
+    return "Main" if track == "root" else "Track " + track.split(".", 1)[1] if track.startswith("root.") else track
+
+
+def notes(data: bytes, version=2, seconds=180.0, bankset=None, held_mute=()) -> dict:
+    """What the sequence plays, for the studio view: channels (tracks with notes, marker
+    tracks left out; held-muted ones flagged), notes [channel, start s, length s, key,
+    velocity, instrument] and instruments (bank/program, with the wave archive)."""
+    seq = _seq(data, version, max_seconds=seconds + 1.0, loops=10 ** 9)
+    seq.run()
+    events = sorted(seq.events, key=lambda e: e.tick)
+    marker = sync_tracks(events)
+    chans, inst_ix, insts, out = {}, {}, [], []
+    prog, open_ = {}, {}
+
+    def inst(track):
+        bp = prog.get(track, (0, 0xF0))
+        if bp not in inst_ix:
+            src = ""
+            if bankset is not None:
+                try:
+                    hit = bankset.lookup(bp[0], bp[1], 60, 100)
+                    src = Path(hit[2].aw).name if hit and getattr(hit[2], "aw", None) else ""
+                except Exception:           # noqa: BLE001 - only a label
+                    pass
+            inst_ix[bp] = len(insts)
+            insts.append({"name": f"Bank {bp[0]} · Prog {bp[1]}", "source": src})
+        return inst_ix[bp]
+
+    def close(key, t):
+        n = open_.pop(key, None)
+        if n is not None:
+            n[2] = max(0.01, round(t - n[1], 4))
+
+    def start(track, slot, t, key, vel, dur=None):
+        if track not in chans:
+            chans[track] = len(chans)
+        close((track, slot), t)
+        n = [chans[track], round(t, 4), None, key, vel, inst(track)]
+        out.append(n)
+        if dur is not None:
+            n[2] = max(0.01, round(dur, 4))
+        else:
+            open_[(track, slot)] = n
+
+    for e in events:
+        if e.time > seconds:
+            break
+        if e.kind == "prog":
+            prog[e.track] = e.a
+        elif e.track in marker:
+            continue
+        elif e.kind == "on":
+            start(e.track, e.a[0], e.time, e.a[1], e.a[2])
+        elif e.kind == "gate":
+            start(e.track, 0, e.time, e.a[0], e.a[1], e.a[2])
+        elif e.kind == "tie" and (e.track, 0) in open_:
+            start(e.track, 0, e.time, e.a[0], e.a[1], e.a[2])
+        elif e.kind in ("off", "detach"):
+            close((e.track, e.a[0]), e.time)
+    for k in list(open_):
+        close(k, min(seq.time, seconds))
+    for n in out:
+        if n[2] is None:
+            n[2] = 0.01
+    order = sorted(chans, key=lambda t: [int(x) if x.isdigit() else -1 for x in t.split(".")[1:]])
+    remap = {chans[t]: i for i, t in enumerate(order)}
+    for n in out:
+        n[0] = remap[n[0]]
+    return {
+        "channels": [{"id": t, "name": channel_label(t),
+                      "muted": _muted(t, set(), tuple(held_mute))} for t in order],
+        "notes": out, "instruments": insts, "seconds": seconds,
+    }
 
 
 def track_names(data: bytes, version=2, max_seconds=120.0, held_mute=()) -> list[str]:
