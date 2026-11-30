@@ -25,8 +25,8 @@ from pathlib import Path
 
 from catalog import game_key, normalize_title, region_of
 from txtp import hidden_in
-from meta import MetaStore
-from policy import plan, settings_for
+from meta import POLICY_KEYS, MetaStore
+from policy import kind as policy_kind, plan, settings_for
 
 log = logging.getLogger("library")
 
@@ -58,6 +58,9 @@ class Song:
     engine: str
     composer: str = ""       # raw composer string before splitting
     disc: int = 1            # the part of a merged album (see Library._merge_parts)
+    kind: str = ""           # loop | fade | fixed | unknown (policy.kind)
+    why: str = ""            # how the play time was worked out
+    pb: dict = field(default_factory=dict)       # the track's own playback keys in album.toml
 
     @property
     def artist(self) -> str:
@@ -99,6 +102,7 @@ class Album:
     game_key: str = ""
     first_file: str = ""
     parts: list = field(default_factory=list)      # [Part]; one for an ordinary album
+    pb: dict = field(default_factory=dict)         # the album's playback keys in album.toml
 
     @property
     def artist(self) -> str:
@@ -222,7 +226,8 @@ class Library:
         meta = self.ensure_meta(key, f, eng, tracks)
         entry = MetaStore.track_entry(meta, f.name, t.index, len(tracks))
         t2, layers = MetaStore.apply(t, meta or {}, entry)
-        s = settings_for(self.cfg, eng.name, f.suffix, query or {}, layers)
+        s = settings_for(self.cfg, eng.name, f.suffix, query or {}, layers,
+                         user=self.settings.get("playback") if self.settings else None)
         return eng, t2, s, entry, meta
 
     # --- skanning -------------------------------------------------------------------
@@ -619,11 +624,33 @@ class Library:
                   str(alb.get("platform") or platform), _iso(f.stat().st_mtime),
                   meta_artist=str(alb.get("artist") or ""),
                   year=int(year) if isinstance(year, int) else None)
+        a.pb = {k: alb[k] for k in POLICY_KEYS if k in alb}
         a.covers = self._covers(meta, d, key)
         self.apply_covers(a)
         a.first_file = str(f.relative_to(self.root))
         idx.albums[a.id] = a
         return a
+
+    def refresh_songs(self, ids: list):
+        """Play time and playback keys of some songs again (after a playback edit), so the
+        answer shows them before the next scan."""
+        for sid in ids:
+            song = self.index.songs.get(sid)
+            if song is None:
+                continue
+            try:
+                _, t, s, entry, meta = self.resolve(self.root / song.rel, song.sub)
+            except Exception as e:      # noqa: BLE001
+                log.debug("refresh %s: %s", song.rel, e)
+                continue
+            pl = plan(t, s)
+            song.duration, song.why, song.kind = pl.seconds, pl.reason, policy_kind(t)
+            song.size = 44 + int(pl.seconds * self.sr) * 4
+            song.pb = {k: entry[k] for k in POLICY_KEYS if k in entry}
+            al = self.index.albums.get(song.album_id)
+            if al is not None:
+                alb = (meta or {}).get("album", {}) or {}
+                al.pb = {k: alb[k] for k in POLICY_KEYS if k in alb}
 
     def _song(self, idx, album: Album, f: Path, sub: int, meta, num: int):
         eng, t, s, entry, _ = self.resolve(f, sub)
@@ -631,7 +658,8 @@ class Library:
             return
         if (meta or {}).get("album", {}).get("only_listed") and not entry:
             return
-        secs = plan(t, s).seconds
+        pl = plan(t, s)
+        secs = pl.seconds
         frames = int(secs * self.sr)
         rel = str(f.relative_to(self.root))
         track_no = entry.get("track", num)
@@ -642,6 +670,8 @@ class Library:
             title=t.title or re.sub(r"^\d{1,3}\s*[-.]?\s*", "", f.stem) or f.stem,
             artists=[], track=int(track_no) if str(track_no).isdigit() else num,
             duration=secs, size=44 + frames * 4, album_id=album.id, platform=album.platform,
-            created=_iso(f.stat().st_mtime), engine=eng.name, composer=composer)
+            created=_iso(f.stat().st_mtime), engine=eng.name, composer=composer,
+            kind=policy_kind(t), why=pl.reason,
+            pb={k: entry[k] for k in POLICY_KEYS if k in entry})
         idx.songs[song.id] = song
         album.songs.append(song.id)

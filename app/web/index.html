@@ -690,10 +690,59 @@ function trackItems(get, one) {
     ["Add to playlist…", run((t) => pickPlaylist(t))]];
   if (one) {
     items.push("-", ["Rename…", () => renameTrack(one)], ["Info…", () => trackInfo(one)]);
+    if (albumCtx && albumCtx.id === one.album_id && albumCtx.writable)
+      items.push(["Playback…", () => playbackDialog(`Playback: ${one.title}`, one.pb || {},
+        { ...albumCtx.playback_defaults, ...albumCtx.playback }, `song/${one.id}/playback`)]);
     items.push("-", ["Go to album", () => (location.hash = "#/album/" + one.album_id)]);
     (one.artists || []).slice(0, 3).forEach((a) => items.push([`Go to ${a.name}`, () => (location.hash = "#/library?artist=" + a.id)]));
   }
   return items;
+}
+
+// loops / fixed length / fade, for an album or a track (album.toml) or the library
+let albumCtx = null;
+const mmss = (v) => (v ? `${Math.floor(v / 60)}:${String(Math.round(v % 60)).padStart(2, "0")}` : "");
+const secsOf = (txt) => {
+  const m = String(txt).trim().match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/);
+  return m ? (+(m[1] || 0)) * 60 + (+m[2]) : NaN;
+};
+function playbackFields(cur, inh, inherit) {
+  const mode = cur.fixed_s > 0 ? "fixed" : ("fixed_s" in cur || "loops" in cur || !inherit ? "loops" : "inherit");
+  const im = inh.fixed_s > 0 ? `fixed ${mmss(inh.fixed_s)}` : `${inh.loops} loops`;
+  return `<div class="opts">
+      ${inherit ? `<label><input type="radio" name="pbm" value="inherit" ${mode === "inherit" ? "checked" : ""}> Inherit (${esc(im)})</label>` : ""}
+      <label><input type="radio" name="pbm" value="loops" ${mode === "loops" ? "checked" : ""}> Loops</label>
+      <label><input type="radio" name="pbm" value="fixed" ${mode === "fixed" ? "checked" : ""}> Fixed length</label></div>
+    <div class="row" style="gap:12px;margin-top:12px;flex-wrap:wrap">
+      <label>Loops <input type="number" id="pbLoops" min="1" step="1" style="width:70px" value="${cur.loops ?? (inherit ? "" : inh.loops)}" placeholder="${inh.loops}"></label>
+      <label>Length <input type="text" id="pbFixed" style="width:70px" value="${mmss(cur.fixed_s ?? (inherit ? 0 : inh.fixed_s))}" placeholder="${mmss(inh.fixed_s) || "3:00"}"></label>
+      <label>Fade (s) <input type="number" id="pbFade" min="0" step="1" style="width:70px" value="${cur.fade_s ?? (inherit ? "" : inh.fade_s)}" placeholder="${inh.fade_s}"></label>
+    </div>`;
+}
+function playbackValues(inherit) {
+  const mode = (document.querySelector("[name=pbm]:checked") || {}).value || "loops";
+  const out = {}, num = (id) => ($(id).value.trim() === "" ? null : +$(id).value);
+  if (mode === "inherit") { out.loops = null; out.fixed_s = null; }
+  else if (mode === "loops") { out.fixed_s = 0; out.loops = num("#pbLoops"); }
+  else {
+    const f = secsOf($("#pbFixed").value);
+    if (!(f > 0)) throw new Error("Length as m:ss or seconds");
+    out.fixed_s = f; out.loops = null;
+  }
+  out.fade_s = num("#pbFade");
+  for (const k in out) if (out[k] !== null && !(out[k] >= 0)) throw new Error("Numbers only");
+  return out;
+}
+function playbackDialog(title, cur, inh, url) {
+  modal(`<h1>${esc(title)}</h1>${playbackFields(cur, inh, true)}
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button id="pbReset">Reset</button><span style="flex:1"></span>
+      <button onclick="closeModal()">Cancel</button><button class="primary" id="go">Save</button></div>`);
+  const send = async (vals) => {
+    try { await post(url, vals); closeModal(); toast("Saved"); route(); } catch (e) { toast(e.message, true); }
+  };
+  $("#go").onclick = () => { try { send(playbackValues(true)); } catch (e) { toast(e.message, true); } };
+  $("#pbReset").onclick = () => send({ loops: null, fixed_s: null, fade_s: null });
 }
 
 // rename in place: the title cell becomes a text field (Enter saves, Esc cancels)
@@ -1155,7 +1204,7 @@ function trackTable(tracks, opts = {}) {
       <td><span class="ttl">${esc(t.title)}</span>${opts.album || (t.artist && t.artist !== opts.albumArtist) ? `<div class="muted">${esc(t.artist)}</div>` : ""}</td>
       ${opts.album ? `<td><a class="link" href="#/album/${t.album_id}">${esc(t.album)}</a><div class="muted">${esc(t.platform)}</div></td>`
         : `<td class="muted">${esc(t.engine)}</td>`}
-      <td class="len">${fmt(t.duration)}</td>
+      <td class="len" ${t.why ? `title="${esc(t.why)}"` : ""}>${t.kind === "loop" || t.kind === "fade" ? '<span class="muted loopmark">∞</span> ' : ""}${fmt(t.duration)}</td>
       <td class="actions">${opts.remove ? `<button class="more" data-rm="${i}" title="Remove from the playlist">✕</button>` : ""}
         <button class="more" data-more="${i}" title="More">⋯</button></td></tr>`).join("")}</tbody></table>`;
 }
@@ -1213,6 +1262,7 @@ async function viewAlbum(v, id) {
   const a = await api("album/" + encodeURIComponent(id));
   const albumArtist = a.artists.map((x) => x.name).join(", ");
   const canSort = a.writable && (a.discs || []).length <= 1 && a.tracks.length > 1;   // drag rows to reorder
+  albumCtx = a;
   v.innerHTML = `
     <div class="ahead">
       <div>
@@ -1251,6 +1301,8 @@ async function viewAlbum(v, id) {
   $("#aQueue").onclick = () => enqueue(a.tracks);
   $("#aMore").onclick = (e) => menu(e, [...trackItems(() => a.tracks).filter((_, i) => i === 1 || i === 3), "-",
     ["Edit cover…", () => editCover(a)],
+    ...(a.writable ? [["Playback…", () => playbackDialog(`Playback: ${a.name}`, a.playback || {},
+      a.playback_defaults, `album/${a.id}/playback`)]] : []),
     ["Edit album.toml…", () => editToml(a)], ["Edit title map…", () => editTitles(a)],
     ...a.parts.map((p, i) => [`Export !tags.m3u${a.parts.length > 1 ? ` (${p.label || "part " + (i + 1)})` : ""}`,
       () => { location.href = `/api/album/${a.id}/tags.m3u?part=${i}`; }]),
@@ -1582,6 +1634,15 @@ async function viewSettings(v) {
       </div>
       <p class="muted" id="cstatus"></p>
     </section>
+    ${s.playback ? `<section class="card" style="max-width:760px;margin-top:20px">
+      <h2>Playback</h2>
+      ${playbackFields({ ...s.playback.config, ...s.playback.values }, s.playback.config, false)}
+      <div class="row" style="gap:12px;margin-top:12px">
+        <label>Unknown length <input type="text" id="pbDefault" style="width:70px"
+          value="${mmss((s.playback.values.default_s ?? s.playback.config.default_s))}"></label></div>
+      <div class="row" style="margin-top:16px"><span style="flex:1"></span>
+        <button class="primary" id="pbSave" ${s.writable ? "" : "disabled"}>Save</button></div>
+    </section>` : ""}
     ${s.replaygain && s.replaygain.status.enabled ? `<section class="card" style="max-width:760px;margin-top:20px">
       <h2>Loudness</h2>
       <div class="opts">
@@ -1671,6 +1732,16 @@ async function viewSettings(v) {
     "covers you picked or made stay.") && fetchNow(true)();
   if (s.online && s.online.available) settingsOnline(s);
   if (s.replaygain && s.replaygain.status.enabled) settingsGain(s);
+  if (s.playback) $("#pbSave").onclick = async () => {
+    try {
+      const v = playbackValues(false), d = secsOf($("#pbDefault").value);
+      if (!(d > 0)) throw new Error("Unknown length as m:ss or seconds");
+      v.default_s = d;
+      if (v.loops === null) v.loops = s.playback.config.loops;
+      if (v.fade_s === null) v.fade_s = s.playback.config.fade_s;
+      await post("settings", { playback: v }); toast("Saved");
+    } catch (e) { toast(e.message, true); }
+  };
 }
 
 function settingsGain(s) {

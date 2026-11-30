@@ -135,6 +135,8 @@ class WebUI:
             return h._json(*self.song_engine(parts[1])) or True
         if name == "song" and len(parts) >= 3 and parts[2] == "title" and post:
             return h._json(*self.set_title(parts[1], h)) or True
+        if name == "song" and len(parts) >= 3 and parts[2] == "playback" and post:
+            return h._json(*self.set_playback(h, sid=parts[1])) or True
         if name == "settings":
             return h._json(*self.settings_api(h, post)) or True
         if name == "covers" and len(parts) > 1:
@@ -162,6 +164,8 @@ class WebUI:
                 return h._json(self.regenerate(part)) or True
             if action == "order" and post:
                 return h._json(*self.set_order(al, h)) or True
+            if action == "playback" and post:
+                return h._json(*self.set_playback(h, al=al)) or True
             if action == "gain" and post and self.gain:
                 self.gain.enqueue([al.id], again=bool(q.get("again")))
                 return h._json(self.gain.album_state(al)) or True
@@ -278,8 +282,8 @@ class WebUI:
                 "platform": s.platform, "cover": bool(al and al.cover),
                 "cover_rev": self.lib.cover_rev(al) if al else "",
                 "duration": round(s.duration, 1), "engine": s.engine,
-                "file": s.rel, "sub": s.sub, "disc": s.disc,
-                "render": f"/render?path={quote(s.rel)}&sub={s.sub}"}
+                "file": s.rel, "sub": s.sub, "disc": s.disc, "kind": s.kind, "why": s.why,
+                "pb": s.pb, "render": f"/render?path={quote(s.rel)}&sub={s.sub}"}
 
     def platforms(self) -> list:
         ix = self.lib.index
@@ -493,6 +497,56 @@ class WebUI:
         threading.Thread(target=self.lib.scan, daemon=True).start()
         return {"ok": True, "title": title}, 200
 
+    def _playback_body(self, h) -> dict:
+        from policy import KEYS
+        b = json.loads(self._body(h) or "{}")
+        if not isinstance(b, dict):
+            raise ValueError("expected an object")
+        out = {}
+        for k, v in b.items():
+            if k not in KEYS:
+                raise ValueError(f"unknown key {k}")
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                                  or not 0 <= v <= 36000):
+                raise ValueError(f"{k} must be a number")
+            if k == "loops" and v is not None and v < 1:
+                raise ValueError("loops must be at least 1")
+            out[k] = v if v is None or float(v) != int(v) else int(v)
+        return out
+
+    def set_playback(self, h, al=None, sid=None):
+        """Playback keys for an album ([album] in each part's album.toml) or one track
+        ([[track]]): {loops, fixed_s, fade_s, …}; null goes back to the inherited value."""
+        if not self.meta.writable:
+            return {"error": "the meta folder is not writable"}, 403
+        try:
+            vals = self._playback_body(h)
+        except ValueError as e:
+            return {"error": str(e)}, 400
+        if al is not None:
+            for part in (al.parts or [self.lib.part_of(al)]):
+                if not self.meta.set_album_values(part.key, vals):
+                    f = self.lib.root / part.first_file
+                    eng, tracks = self.probe(f)
+                    self.lib.ensure_meta(part.key, f, eng, tracks)
+                    if not self.meta.set_album_values(part.key, vals):
+                        return {"error": "album.toml could not be written"}, 500
+        else:
+            s = self.lib.index.songs.get(sid)
+            if s is None:
+                return {"error": "song not found"}, 404
+            f = self.lib.root / s.rel
+            eng, tracks = self.probe(f)
+            key = self.lib.album_key(f, len(tracks))
+            item = [(f.name, s.sub, len(tracks), vals)]
+            if not self.meta.set_track_values(key, item, edited=True):
+                self.lib.ensure_meta(key, f, eng, tracks)
+                if not self.meta.set_track_values(key, item, edited=True):
+                    return {"error": "album.toml could not be written"}, 500
+        self.lib.refresh_songs(list(al.songs) if al is not None else [sid])
+        threading.Thread(target=self.lib.scan, daemon=True).start()
+        return {"ok": True}, 200
+
     def set_order(self, al, h):
         """New track order for an album {songs: [song ids in order]}: track numbers 1..n in
         album.toml (which then counts as edited, so regeneration keeps it)."""
@@ -527,6 +581,7 @@ class WebUI:
 
     # --- settings and cover sources ---------------------------------------------------------
     def settings_api(self, h, post):
+        from policy import defaults as playback_defaults
         from settings import COVER_SOURCES, LIBRETRO_TYPES, SHAPES
         st = self.settings
         if st is None:
@@ -535,9 +590,11 @@ class WebUI:
             try:
                 b = json.loads(self._body(h) or "{}")
                 for sec, vals in b.items():
-                    if sec not in ("covers", "online", "replaygain") or not isinstance(vals, dict):
+                    if sec not in ("covers", "online", "replaygain", "playback") or not isinstance(vals, dict):
                         raise ValueError(f"unknown section {sec}")
                     st.update(sec, vals)
+                    if sec == "playback":
+                        threading.Thread(target=self.lib.scan, daemon=True).start()   # new lengths
             except PermissionError as e:
                 return {"error": str(e)}, 403
             except ValueError as e:
@@ -549,6 +606,7 @@ class WebUI:
             pillow = False
         o = self.joshw
         return {"covers": st.covers(), "writable": st.writable, "path": str(st.path or ""),
+                "playback": {"values": st.get("playback"), "config": playback_defaults(self.cfg)},
                 "replaygain": dict(st.get("replaygain"),
                                    status=self.gain.status() if self.gain else {"enabled": False}),
                 "online": ({"sources": o.describe_sources(), "temp_limit_gb": o.conf()["temp_limit_gb"],
@@ -736,6 +794,9 @@ class WebUI:
         tracks = [self.song_brief(ix.songs[sid]) for sid in al.songs if sid in ix.songs]
         parts = [self.part_info(al, p) for p in (al.parts or [self.lib.part_of(al)])]
         d = self._album_brief(al)
+        from policy import defaults as playback_defaults
+        d.update(playback=al.pb, playback_defaults=playback_defaults(
+                     self.cfg, self.settings.get("playback") if self.settings else None))
         d.update(tracks=tracks, key=al.key, game_key=al.game_key, parts=parts,
                  discs=[{"disc": i, "label": p["label"]} for i, p in enumerate(parts, 1)]
                  if len(parts) > 1 else [],
