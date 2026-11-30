@@ -8,6 +8,7 @@ from . import vgmfile
 from .base import Engine, EngineError, TrackInfo
 from .gme import GmeEngine
 from .jaudio import JAudioEngine
+from .nsfplay import NsfplayEngine
 from .libvgm import LibvgmEngine
 from .openmpt import OpenmptEngine
 from .sidplay import SidplayEngine
@@ -30,6 +31,8 @@ class Registry:
         self.libvgm = LibvgmEngine(sr, cli=eng.get("vgm2wav_cli", "vgm2wav"),
                                    args=eng.get("vgm2wav_args"), cores=eng.get("vgm_cores"))
         candidates: list[Engine] = [
+            # NSF: NSFPlay renders, libgme reads the track list (first claim wins per extension)
+            NsfplayEngine(sr, cli=eng.get("nsf2wav_cli", "nsf2wav"), prober=self.gme),
             self.gme,
             self.libvgm,
             OpenmptEngine(sr),

@@ -15,6 +15,8 @@ sample_rate = 44100
 vgmstream_cli = "vgmstream-cli"
 sidplayfp_cli = "sidplayfp"
 vgm2wav_cli = "vgm2wav"
+# NSF/NSFe: NSFPlay's nsf2wav renders (libgme if it is missing; libgme reads the track list)
+nsf2wav_cli = "nsf2wav"
 # Arguments for vgm2wav. {in} = file, {loops} = loop count, {rate} = sample rate.
 # If the flags don't match your version, compare with vgm2wav_help in /health and edit here.
 vgm2wav_args = ["--loops={loops}", "--samplerate={rate}", "{in}", "-"]

@@ -1,0 +1,56 @@
+diff --git a/contrib/nsf2wav.cpp b/contrib/nsf2wav.cpp
+index 3ce71fe..8e5f3fb 100644
+--- a/contrib/nsf2wav.cpp
++++ b/contrib/nsf2wav.cpp
+@@ -49,6 +49,8 @@ struct Nsf2WavOptions {
+     double samplerate = xgm::DEFAULT_RATE;
+     int track = 1;
+     bool quiet = false;
++    bool length_set = false;  /* retrorender: an explicit length/fade wins over the file's */
++    bool fade_set = false;
+ };
+ 
+ void Usage(FILE *output, int exit_code, const xgm::NSF &nsf) {
+@@ -96,19 +98,21 @@ Nsf2WavOptions ParseOptions(int *argc, char ***argv, const xgm::NSF &nsf) {
+     };
+     Nsf2WavOptions options(nsf);
+     int ch = 0;
+-    while ((ch = getopt_long(*argc, *argv, "hl:s:f:c:", longopts, NULL)) != -1) {
++    while ((ch = getopt_long(*argc, *argv, "hql:s:f:c:t:", longopts, NULL)) != -1) {
+         switch (ch) {
+         case 'q':
+             options.quiet = true;
+             break;
+         case 'l':
+             options.length_ms = std::stoi(optarg);
++            options.length_set = true;
+             break;
+         case 't':
+             options.track = std::stoi(optarg);
+             break;
+         case 'f':
+             options.fade_ms = std::stoi(optarg);
++            options.fade_set = true;
+             break;
+         case 's':
+             options.samplerate = std::stod(optarg);
+@@ -281,7 +285,8 @@ int main(int argc, char *argv[]) {
+         nsfe_i = i;
+     }
+ 
+-    if (!nsf.playlist_mode && nsf.nsfe_entry[nsfe_i].time >= 0) {
++    if (options.length_set) {
++    } else if (!nsf.playlist_mode && nsf.nsfe_entry[nsfe_i].time >= 0) {
+         options.length_ms = nsf.nsfe_entry[nsfe_i].time;
+     } else if (nsf.time_in_ms >= 0) {
+         options.length_ms = nsf.time_in_ms;
+@@ -293,7 +298,8 @@ int main(int argc, char *argv[]) {
+           options.length_ms);
+     }
+ 
+-    if (!nsf.playlist_mode && nsf.nsfe_entry[nsfe_i].fade >= 0) {
++    if (options.fade_set) {
++    } else if (!nsf.playlist_mode && nsf.nsfe_entry[nsfe_i].fade >= 0) {
+         options.fade_ms = nsf.nsfe_entry[nsfe_i].fade;
+     } else if (nsf.fade_in_ms >= 0) {
+         options.fade_ms = nsf.fade_in_ms;
