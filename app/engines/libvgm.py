@@ -8,6 +8,7 @@ The output (WAV on stdout) is normalised with ffmpeg to stereo s16le.
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -17,6 +18,10 @@ from . import vgmfile
 from .base import Engine, EngineError, TrackInfo
 
 DEFAULT_ARGS = ["--loops={loops}", "--samplerate={rate}", "{in}", "-"]
+# The most exact core per chip (passed to our patched vgm2wav as VGM2WAV_CORES): Nuked
+# OPN2 (YM2612 as in the first Mega Drive, with its DAC distortion), Nuked OPM, OPLL, OPL3.
+# Game Boy (SameBoy) and NES (NSFPlay) are already libvgm's defaults.
+DEFAULT_CORES = "YM2612=NUKE,YM2151=NUKE,YM2413=NUKE,YM3812=NUKE,YMF262=NUKE"
 
 
 class LibvgmEngine(Engine):
@@ -24,8 +29,10 @@ class LibvgmEngine(Engine):
     extensions = (".vgm", ".vgz", ".s98", ".dro")
 
     def __init__(self, sample_rate: int = 44100, cli: str = "vgm2wav",
-                 args: list[str] | None = None, ffmpeg: str = "ffmpeg"):
+                 args: list[str] | None = None, ffmpeg: str = "ffmpeg",
+                 cores: str | None = None):
         self.sample_rate = sample_rate
+        self.cores = DEFAULT_CORES if cores is None else cores
         self.cli = shutil.which(cli)
         self.ffmpeg = shutil.which(ffmpeg)
         self.args = args or DEFAULT_ARGS
@@ -70,8 +77,9 @@ class LibvgmEngine(Engine):
             loops = max(1, math.ceil((want - (track.intro_s or 0)) / track.loop_s) + 1)
         args = [a.format(**{"in": str(path), "loops": loops, "rate": self.sample_rate})
                 for a in self.args]
+        env = dict(os.environ, VGM2WAV_CORES=self.cores)
         p1 = subprocess.Popen([self.cli, *args], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE)
+                              stderr=subprocess.PIPE, env=env)
         p2 = subprocess.Popen(
             [self.ffmpeg, "-v", "error", "-f", "wav", "-i", "pipe:0", "-ac", "2",
              "-ar", str(self.sample_rate), "-f", "s16le", "pipe:1"],

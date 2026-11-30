@@ -99,3 +99,16 @@ with tempfile.TemporaryDirectory() as tmp:
     fm.write_bytes(vgm({0x0C: 3579545, 0x10: 3579545}))
     assert parse_vgm(psg).gme_compatible and not parse_vgm(fm).gme_compatible
 print("ok: ym2413 to libvgm")
+
+# VGM routing: libvgm (exact cores) whenever vgm2wav is there, libgme only without it
+from engines import Registry  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    psg = Path(tmp) / "psg.vgm"
+    psg.write_bytes(vgm({0x0C: 3579545}))
+    reg = Registry({"engines": {"vgm2wav_cli": "/bin/true"}})
+    reg.libvgm.cli, reg.libvgm.ffmpeg = "/bin/true", "/bin/true"
+    assert reg.for_path(psg) is reg.libvgm
+    reg.libvgm.cli = None
+    assert reg.for_path(psg) is reg.gme
+    assert reg.libvgm.cores.startswith("YM2612=NUKE")
+print("ok: vgm routing")
