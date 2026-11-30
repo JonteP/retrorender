@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.28.0"
+VERSION = "0.28.1"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -384,7 +384,8 @@ class Handler(BaseHTTPRequestHandler):
         pl = plan(t, s)
         total = int(pl.seconds * SAMPLE_RATE)
         # start=<seconds>: seeking. The track is rendered from the start and the part before
-        # is thrown away (emulators cannot jump), so a late start takes a moment.
+        # is thrown away (emulators cannot jump), so a late start takes a moment; engines
+        # with fast_seek run the part before the start without making sound.
         try:
             skip = min(max(0, int(float(q.get("start", 0)) * SAMPLE_RATE)), max(0, total - SAMPLE_RATE))
         except ValueError:
@@ -395,9 +396,16 @@ class Handler(BaseHTTPRequestHandler):
         if not head:
             # start the engine before any header goes out, so that a failure (missing BIOS,
             # a broken rip ...) becomes an error response and not an empty stream
-            chunks = iter(eng.render(p, t, total))
+            if skip and getattr(eng, "fast_seek", False):
+                # the engine starts in the middle itself (JAudio: no sound before the start)
+                chunks = iter(eng.render(p, dataclasses.replace(
+                    t, extra=dict(t.extra or {}, start_s=skip / SAMPLE_RATE)), frames))
+                lead = 0
+            else:
+                chunks = iter(eng.render(p, t, total))
+                lead = skip
             first = next(chunks, b"")
-            pcm = shape(skip_frames(itertools.chain([first], chunks), skip), frames,
+            pcm = shape(skip_frames(itertools.chain([first], chunks), lead), frames,
                         min(frames, int(pl.fade_s * SAMPLE_RATE)))
             song = LIB.index.songs.get(_song_id(p, t.index))
             db = GAIN.song_gain(song) if song else 0.0
