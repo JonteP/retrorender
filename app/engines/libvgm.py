@@ -24,6 +24,20 @@ DEFAULT_ARGS = ["--loops={loops}", "--samplerate={rate}", "{in}", "-"]
 DEFAULT_CORES = "YM2612=NUKE,YM2151=NUKE,YM2413=NUKE,YM3812=NUKE,YMF262=NUKE"
 
 
+def mute_env(ids) -> str:
+    """Studio channel ids ("SN76496.0.2": chip, instance, channel) -> our vgm2wav's
+    VGM2WAV_MUTE ("SN76496.0=4"), one bit mask per chip."""
+    masks: dict = {}
+    for cid in ids or []:
+        try:
+            chip, inst, ch = str(cid).rsplit(".", 2)
+            k = f"{chip}.{int(inst)}"
+            masks[k] = masks.get(k, 0) | (1 << int(ch))
+        except ValueError:
+            continue
+    return ",".join(f"{k}={v}" for k, v in masks.items())
+
+
 class LibvgmEngine(Engine):
     name = "libvgm"
     extensions = (".vgm", ".vgz", ".s98", ".dro")
@@ -70,6 +84,12 @@ class LibvgmEngine(Engine):
             intro_s=h.intro_s, loop_s=h.loop_s, sample_rate=self.sample_rate,
             extra={"chips": h.chips, "date": t.get("date", "")})]
 
+    def analyse(self, path: Path, track: TrackInfo, seconds: float):
+        """Channels and notes read from the VGM log (engines/vgmlog.py); None for chips
+        without a decoder yet."""
+        from .vgmlog import analyse
+        return analyse(path, seconds)
+
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         want = frames / self.sample_rate
         loops = 1
@@ -78,6 +98,9 @@ class LibvgmEngine(Engine):
         args = [a.format(**{"in": str(path), "loops": loops, "rate": self.sample_rate})
                 for a in self.args]
         env = dict(os.environ, VGM2WAV_CORES=self.cores)
+        mute = mute_env((track.extra or {}).get("mute"))
+        if mute:
+            env["VGM2WAV_MUTE"] = mute
         p1 = subprocess.Popen([self.cli, *args], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env=env)
         p2 = subprocess.Popen(
