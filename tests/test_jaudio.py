@@ -188,3 +188,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert eng._mute(seqarc, TI(index=2, title="", extra={"mute": []})) == ()
     assert eng._mute(seqarc, TI(index=2, title="", extra={"mute": ["root"]})) == ("root",)
 print("ok: sunshine")
+
+# --- a late start (seeking, muting in the studio) sounds the same as playing up to there ---
+import numpy as np  # noqa: E402
+from types import SimpleNamespace as NS  # noqa: E402
+import engines.jaudio.render as jr  # noqa: E402
+
+wave = NS(rate=32000, loop=True, loop_start=0, loop_end=320, base_key=60, aw="x.aw")
+jr_decode = jr.decode
+jr.decode = lambda w: np.sin(np.arange(400) * 2 * np.pi / 32).astype(np.float32)
+bank = NS(lookup=lambda b, p, k, v: (NS(perc=None, volume=1.0, pitch=1.0, oscs=[]),
+                                     NS(volume=1.0, pitch=1.0), wave, {}), fx=None)
+try:
+    seq = with15(120)                       # notes on root and child track 15
+    full = np.concatenate(list(jr.stream(seq, bank, 22050, 1.0, fx_send=0, version=1, chunk_s=0.1)))
+    late = np.concatenate(list(jr.stream(seq, bank, 22050, 1.0, fx_send=0, version=1, chunk_s=0.1,
+                                         start_s=0.33)))       # whole chunks skipped, one cut
+    k = int(0.33 * 22050)
+    assert len(late) == len(full) - k, (len(late), len(full))
+    assert np.allclose(late, full[k:], atol=1e-5), np.abs(late - full[k:]).max()
+    assert np.abs(full[k:]).max() > 0.01
+finally:
+    jr.decode = jr_decode
+print("ok: late start")

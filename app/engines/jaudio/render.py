@@ -172,6 +172,25 @@ class Voice:
             self.released = True
             self.env.release()
 
+    def advance(self, n, state) -> bool:
+        """render() without making sound: envelope, pitch sweep and sample position move
+        on exactly as when rendering (for a fast start in the middle). False = ended."""
+        self.env.inc()
+        if self.env.stopped:
+            return False
+        if self.sweep_left:
+            self.sweep += (self.sweep_target - self.sweep) / self.sweep_left
+            self.sweep_left -= 1
+        w = self.w
+        step = (2.0 ** (state[2] + (self.key + self.sweep) / 12.0)) * self.pitch * (w.rate / self.rate)
+        looped = w.loop and w.loop_end > w.loop_start
+        if not looped and self.pos >= len(self.pcm) - 1:
+            return False
+        self.pos += step * n
+        if looped and self.pos >= w.loop_end:
+            self.pos = w.loop_start + (self.pos - w.loop_start) % (w.loop_end - w.loop_start)
+        return True
+
     def render(self, n, state, fx):
         vol, pan, bend = state
         self.env.inc()
@@ -365,9 +384,11 @@ def track_names(data: bytes, version=2, max_seconds=120.0, held_mute=()) -> list
 
 
 def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
-           chunk_s=0.5, version=2, held_mute=()) -> Iterator[np.ndarray]:
+           chunk_s=0.5, version=2, held_mute=(), start_s=0.0) -> Iterator[np.ndarray]:
     """Yield float32 stereo chunks (n, 2) covering `seconds` of audio. version 1 = JAudio 1
-    (Wind Waker), 2 = JAudio2 (Twilight Princess, Galaxy)."""
+    (Wind Waker), 2 = JAudio2 (Twilight Princess, Galaxy). start_s: begin that far in;
+    the part before is run without making sound (voices, envelopes and positions exact,
+    only the reverb starts empty), so a late start costs little."""
     seq = _seq(data, version, max_seconds=seconds + 1.0, loops=10 ** 9)
     seq.run()
     events = sorted(seq.events, key=lambda e: e.tick)
@@ -382,9 +403,11 @@ def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
     state, prog, slots, voices = {}, {}, {}, []
     ei, pos = 0, 0
     per_chunk = max(1, int(chunk_s * rate) // sub)
+    skip_n = int(start_s * rate)
     while pos < total:
         nsub = min(per_chunk, (total - pos + sub - 1) // sub)
-        buf = np.zeros((4, nsub * sub), np.float32)
+        fast = pos + nsub * sub <= skip_n               # wholly before the start: no sound
+        buf = None if fast else np.zeros((4, nsub * sub), np.float32)
         for s in range(nsub):
             t = (pos + s * sub) / rate
             while ei < len(events) and events[ei].time <= t:
@@ -436,6 +459,13 @@ def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
             for v in voices:
                 if v.release_at is not None and not v.released and t >= v.release_at:
                     v.release()
+                if fast:
+                    if v.advance(sub, state.get(v.track, (1.0, 0.5, 0.0))):
+                        alive.append(v)
+                    else:
+                        for k in [k for k, x in slots.items() if x is v]:
+                            del slots[k]
+                    continue
                 res = v.render(sub, state.get(v.track, (1.0, 0.5, 0.0)), fx_send)
                 if res is None:
                     for k in [k for k, x in slots.items() if x is v]:
@@ -447,6 +477,9 @@ def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
                 buf[3, a:b] += res[3]
                 alive.append(v)
             voices = alive
+        if fast:
+            pos += nsub * sub
+            continue
         L, R = buf[0], buf[1]
         if fx_send:
             for fxl, fxr, ret in fx_pairs:
@@ -455,5 +488,7 @@ def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
         out = np.stack([L, R], 1) * MASTER[version]
         out = np.where(np.abs(out) > 0.9, np.sign(out) * (0.9 + 0.1 * np.tanh((np.abs(out) - 0.9) / 0.1)), out)
         n = min(len(out), total - pos)
-        yield out[:n]
+        lead = max(0, skip_n - pos)                     # the part of this chunk before the start
+        if n > lead:
+            yield out[lead:n]
         pos += n

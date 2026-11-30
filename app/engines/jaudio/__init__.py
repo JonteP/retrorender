@@ -204,6 +204,8 @@ class JAudioEngine(Engine):
         self.sample_rate = sample_rate
         self.fx_send = fx_send
 
+    fast_seek = True                # render() takes track.extra["start_s"] (see stream)
+
     def available(self) -> bool:
         return _HAVE_NUMPY
 
@@ -312,9 +314,10 @@ class JAudioEngine(Engine):
         if data is None:
             raise EngineError(f"sequence {track.index} not found in {path.name}")
         left = frames
-        for chunk in stream(data, banks, self.sample_rate, frames / self.sample_rate + 0.05,
+        start = float((track.extra or {}).get("start_s", 0.0))
+        for chunk in stream(data, banks, self.sample_rate, start + frames / self.sample_rate + 0.05,
                             fx_send=self.fx_send, version=version,
-                            held_mute=self._mute(path, track)):
+                            held_mute=self._mute(path, track), start_s=start):
             pcm = (np.clip(chunk, -1, 1) * 32767).astype("<i2")[:left]
             left -= len(pcm)
             yield pcm.tobytes()
