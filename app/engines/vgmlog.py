@@ -93,17 +93,27 @@ def key_of(freq: float) -> float:
 
 
 class Notes:
-    """Collects notes: per channel at most one sounding note, opened and closed by the
-    decoders. A note is re-struck when the pitch moves by half a semitone or more or the
-    level jumps up; smaller moves (vibrato, slides) and fading stay in the note."""
+    """Collects what each channel sounds like over time (set() by the decoders) and turns
+    it into notes at the end (result()).
+
+    A chip has no notes, only a pitch and a level that the game's driver keeps changing,
+    so notes are found afterwards:
+    - silence, an instrument change or the level jumping up starts a new note;
+    - a pitch within half a semitone of the note's own stays in it;
+    - a pitch further off that comes back within MOD_BACK_S (vibrato, trills on one note)
+      stays in it too, up to MOD_DEPTH semitones;
+    - anything else (a new pitch that stays) starts a new note.
+    A state that lasts under a millisecond (a register half-written) is skipped."""
+    MOD_DEPTH = 2.0
+    MOD_BACK_S = 0.25
+    REATTACK = 16                   # level steps up (0-127) that count as a new note
 
     def __init__(self):
         self.channels: list[dict] = []
         self.index: dict[str, int] = {}
         self.insts: list[dict] = []
         self.inst_ix: dict[str, int] = {}
-        self.out: list[list] = []
-        self.cur: dict[str, list] = {}
+        self.states: dict[int, list] = {}     # channel -> [(t, key or None, vel, inst)]
 
     def inst(self, name: str) -> int:
         if name not in self.inst_ix:
@@ -113,34 +123,76 @@ class Notes:
 
     def set(self, cid: str, name: str, t: float, key: float | None, vel: int, inst: str):
         """The channel's state from time t: key None = silent."""
-        n = self.cur.get(cid)
-        if key is None or not 0 <= key <= 127 or vel <= 0:
-            self.close(cid, t)
-            return
-        if n is not None and abs(key - n[6]) < 0.5 and vel <= n[7] + 16 and n[5] == self.inst(inst):
-            n[7] = vel
-            return
-        self.close(cid, t)
         if cid not in self.index:
+            if key is None:
+                return
             self.index[cid] = len(self.channels)
             self.channels.append({"id": cid, "name": name, "muted": False})
-        n = [self.index[cid], round(t, 4), None, int(round(key)), vel, self.inst(inst), key, vel]
-        self.out.append(n)
-        self.cur[cid] = n
+        if key is None or not 0 <= key <= 127 or vel <= 0:
+            key, vel = None, 0
+        st = self.states.setdefault(self.index[cid], [])
+        if st and st[-1][0] == t:
+            st[-1] = (t, key, vel, self.inst(inst))       # same moment: the last write wins
+        else:
+            st.append((t, key, vel, self.inst(inst)))
 
-    def close(self, cid: str, t: float):
-        n = self.cur.pop(cid, None)
-        if n is not None:
-            # a note gone at the moment it came is a register half-written (period low
-            # bits, then high bits): no note
-            n[2] = max(0.01, round(t - n[1], 4)) if t - n[1] > 0.001 else 0
+    def _segments(self, st, seconds):
+        """[(start, end, key, vel, inst)] of the sounding states, merged where nothing
+        changed, short glitches dropped."""
+        segs = []
+        for i, (t, key, vel, inst) in enumerate(st):
+            end = st[i + 1][0] if i + 1 < len(st) else seconds
+            if key is None or end - t <= 0.001:
+                continue
+            if segs and segs[-1][1] == t and segs[-1][2] == key and segs[-1][3] == vel and segs[-1][4] == inst:
+                segs[-1][1] = end
+            else:
+                segs.append([t, end, key, vel, inst])
+        return segs
+
+    def _modulation(self, segs, i, center, swinging) -> bool:
+        """Is the pitch at segs[i] a swing around `center` rather than a new note? Yes if
+        it comes back to the centre within MOD_BACK_S. A note that already swings may also
+        end on a swing (the last one of a vibrato, then silence or the next note); in a
+        note that does not swing, a step that does not come back is a melody: a new note."""
+        t0, end = segs[i][0], segs[i][1]
+        j = i + 1
+        while j < len(segs) and segs[j][0] - t0 <= self.MOD_BACK_S:
+            if abs(segs[j][0] - end) > 1e-6:
+                return swinging                 # silence after it
+            if abs(segs[j][2] - center) < 0.5:
+                return True
+            if abs(segs[j][2] - center) > self.MOD_DEPTH:
+                return swinging                 # a jump: the last swing, or a melody step
+            end = segs[j][1]
+            j += 1
+        if j >= len(segs) or abs(segs[j][0] - end) > 1e-6:
+            return swinging and end - t0 < self.MOD_BACK_S
+        return False
+
+    def _notes(self, ch, segs):
+        out, cur = [], None     # cur = [ch, start, end, key, vel, inst, centre, last vel, swings]
+        for i, (t0, t1, key, vel, inst) in enumerate(segs):
+            joined = (cur is not None and abs(t0 - cur[2]) < 1e-6 and inst == cur[5]
+                      and vel <= cur[7] + self.REATTACK)
+            if joined and abs(key - cur[6]) >= 0.5:
+                joined = abs(key - cur[6]) <= self.MOD_DEPTH and self._modulation(segs, i, cur[6], cur[8])
+                if joined:
+                    cur[8] = True
+            if joined:
+                cur[2], cur[7] = t1, vel
+                continue
+            cur = [ch, t0, t1, int(round(key)), vel, inst, key, vel, False]
+            out.append(cur)
+        return [[n[0], round(n[1], 4), max(0.01, round(n[2] - n[1], 4)), n[3], n[4], n[5]] for n in out]
 
     def result(self, seconds: float) -> dict:
-        for cid in list(self.cur):
-            self.close(cid, seconds)
         order = sorted(range(len(self.channels)), key=lambda i: self.channels[i]["id"])
         remap = {old: new for new, old in enumerate(order)}
-        notes = [[remap[n[0]], n[1], n[2], n[3], n[4], n[5]] for n in self.out if n[2]]
+        notes = []
+        for ch, st in self.states.items():
+            notes += self._notes(remap[ch], self._segments(st, seconds))
+        notes.sort(key=lambda n: (n[1], n[0]))
         return {"channels": [self.channels[i] for i in order], "notes": notes,
                 "instruments": self.insts, "seconds": seconds}
 

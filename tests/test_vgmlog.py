@@ -57,6 +57,29 @@ with tempfile.TemporaryDirectory() as tmp:
     f.write_bytes(vgm(wait(100) + b"\x66", clock=0))
     assert analyse(f, 1.0) is None
 
+# vibrato: the pitch swings a semitone around A4 every two frames, then a new note that
+# stays: two notes, not a zigzag of short ones
+B4b = 240                             # ~466 Hz, a semitone above A4
+vib = psg(0, A4, 0)
+for i in range(30):
+    vib += wait(1470) + bytes([0x50, 0x80 | ((B4b if i % 2 == 0 else A4) & 0xF), 0x50, (B4b if i % 2 == 0 else A4) >> 4])
+vib += bytes([0x50, 0x80 | (A5 & 0xF), 0x50, A5 >> 4]) + wait(44100) + bytes([0x50, 0x9F]) + wait(100) + b"\x66"
+with tempfile.TemporaryDirectory() as tmp:
+    f = Path(tmp) / "v.vgm"
+    f.write_bytes(vgm(vib))
+    notes = analyse(f, 5.0)["notes"]
+    assert [(n[3], round(n[2], 1)) for n in notes] == [(69, 1.0), (81, 1.0)], notes
+
+# a quick run C-D-E-G (100 ms each): every step is a note, though D is near C
+run = b""
+for per in (428, 381, 339, 285):          # ~C5, D5, E5, G5
+    run += bytes([0x50, 0x80 | (per & 0xF), 0x50, per >> 4, 0x50, 0x90]) + wait(4410)
+run += bytes([0x50, 0x9F]) + wait(100) + b"\x66"
+with tempfile.TemporaryDirectory() as tmp:
+    f = Path(tmp) / "r.vgm"
+    f.write_bytes(vgm(run))
+    assert [n[3] for n in analyse(f, 2.0)["notes"]] == [60, 62, 64, 67], analyse(f, 2.0)["notes"]
+
 assert mute_env(["SN76496.0.0", "SN76496.0.3", "SN76496.1.2", "junk"]) == "SN76496.0=9,SN76496.1=4"
 assert mute_env([]) == ""
 print("ok")
