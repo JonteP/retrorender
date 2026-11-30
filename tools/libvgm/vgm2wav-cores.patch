@@ -1,0 +1,64 @@
+--- a/vgm2wav.cpp	2026-11-30 09:41:04.128408732 +0100
++++ b/vgm2wav.cpp	2026-11-30 09:41:04.130005503 +0100
+@@ -62,6 +62,9 @@
+ set_core(PlayerBase *player, UINT8 devId, UINT32 coreId);
+ 
+ static void
++apply_cores(PlayerBase *player);
++
++static void
+ dump_info(PlayerBase *player);
+ 
+ static void
+@@ -306,6 +309,8 @@
+      */
+     /* commented-out since NUKE uses a lot of CPU */
+     // set_core(plrEngine,DEVID_YM2612,FCC_NUKE);
++    /* retrorender: cores from VGM2WAV_CORES, e.g. "YM2612=NUKE,YM2151=NUKE" */
++    apply_cores(plrEngine);
+ 
+     /* let's get some tags! just printing for now.
+      * if we wanted to get *really* fancy we could add
+@@ -397,6 +402,42 @@
+     return 0;
+ }
+ 
++static void apply_cores(PlayerBase *player) {
++    static const struct { const char *name; UINT8 id; } devs[] = {
++        {"SN76496", DEVID_SN76496}, {"YM2413", DEVID_YM2413}, {"YM2612", DEVID_YM2612},
++        {"YM2151", DEVID_YM2151}, {"YM3812", DEVID_YM3812}, {"YMF262", DEVID_YMF262},
++        {"GB_DMG", DEVID_GB_DMG}, {"NES_APU", DEVID_NES_APU},
++    };
++    const char *env = getenv("VGM2WAV_CORES");
++    char item[64];
++    while (env && *env) {
++        size_t n = strcspn(env, ",");
++        if (n < sizeof(item)) {
++            memcpy(item, env, n);
++            item[n] = '\0';
++            char *eq = strchr(item, '=');
++            if (eq && strlen(eq + 1) == 4) {
++                *eq = '\0';
++                const unsigned char *f = (const unsigned char *)(eq + 1);
++                UINT32 fcc = ((UINT32)f[0] << 24) | ((UINT32)f[1] << 16) | ((UINT32)f[2] << 8) | f[3];
++                for (size_t d = 0; d < sizeof(devs) / sizeof(devs[0]); d++) {
++                    if (strcmp(item, devs[d].name)) continue;
++                    for (UINT8 inst = 0; inst < 2; inst++) {
++                        PLR_DEV_OPTS devOpts;
++                        UINT32 id = PLR_DEV_ID(devs[d].id, inst);
++                        if (player->GetDeviceOptions(id, devOpts)) continue;
++                        devOpts.emuCore[0] = fcc;
++                        player->SetDeviceOptions(id, devOpts);
++                        fprintf(stderr, "core: %s #%u = %s\n", devs[d].name, inst, eq + 1);
++                    }
++                }
++            }
++        }
++        env += n;
++        if (*env == ',') env++;
++    }
++}
++
+ static void set_core(PlayerBase *player, UINT8 devId, UINT32 coreId) {
+     PLR_DEV_OPTS devOpts;
+     UINT32 id;

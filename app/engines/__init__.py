@@ -23,12 +23,12 @@ class Registry:
     def __init__(self, cfg: dict):
         sr = int(cfg.get("sample_rate", 44100))
         eng = cfg.get("engines", {})
-        # "auto": libgme for Sega-only files, libvgm for everything else
+        # "auto": libvgm for all VGM; libgme for Sega-only files if vgm2wav is missing
         # "libvgm": libvgm for all VGM   "gme": libgme for all VGM
         self.vgm_mode = eng.get("vgm_engine", "auto")
         self.gme = GmeEngine(sr)
         self.libvgm = LibvgmEngine(sr, cli=eng.get("vgm2wav_cli", "vgm2wav"),
-                                   args=eng.get("vgm2wav_args"))
+                                   args=eng.get("vgm2wav_args"), cores=eng.get("vgm_cores"))
         candidates: list[Engine] = [
             self.gme,
             self.libvgm,
@@ -71,14 +71,15 @@ class Registry:
             return self.libvgm
         if self.vgm_mode == "gme" and gme_ok:
             return self.gme
+        # auto: libvgm (exact cores) for everything; libgme only if vgm2wav is missing
+        if lib_ok:
+            return self.libvgm
         try:
             h = vgmfile.parse(path)
         except Exception:
-            return self.gme if gme_ok else (self.libvgm if lib_ok else None)
+            return self.gme if gme_ok else None
         if h.gme_compatible and gme_ok:
             return self.gme
-        if lib_ok:
-            return self.libvgm
         raise EngineError(f"needs libvgm (chips: {', '.join(h.chips)}), but vgm2wav is missing")
 
     def engine_hint(self, path: Path) -> Optional[str]:

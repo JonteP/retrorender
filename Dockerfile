@@ -22,9 +22,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git ca-certificates cmake make g++ pkg-config zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 # This build may fail without failing the image: libvgm then shows as missing in
-# /health, and VGM files with non-Sega chips give a clear error message.
+# /health, and VGM files fall back to libgme where it can play them.
+# Pinned; our patch lets vgm2wav pick the emulation core per chip (VGM2WAV_CORES).
+COPY tools/libvgm/vgm2wav-cores.patch /vgm2wav-cores.patch
 RUN mkdir -p /out/bin /out/lib \
-    && git clone --depth 1 https://github.com/ValleyBell/libvgm /src \
+    && mkdir /src && cd /src && git init -q \
+    && git remote add origin https://github.com/ValleyBell/libvgm \
+    && git fetch -q --depth 1 origin b27cbcd54955513c4a4d88b5f5ebd9e853acca0d \
+    && git checkout -q FETCH_HEAD && git apply /vgm2wav-cores.patch \
     && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_LIBAUDIO=OFF -DBUILD_TESTS=OFF -DBUILD_PLAYER=OFF -DBUILD_VGM2WAV=ON \
     && cmake --build /build -j"$(nproc)" \

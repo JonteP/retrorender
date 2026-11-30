@@ -18,9 +18,13 @@ vgm2wav_cli = "vgm2wav"
 # Arguments for vgm2wav. {in} = file, {loops} = loop count, {rate} = sample rate.
 # If the flags don't match your version, compare with vgm2wav_help in /health and edit here.
 vgm2wav_args = ["--loops={loops}", "--samplerate={rate}", "{in}", "-"]
-# Engine for VGM/VGZ: "auto" = libgme for Sega-only files, libvgm for the rest.
-# "libvgm" = libvgm for all VGM files, "gme" = libgme for all.
+# Engine for VGM/VGZ: "auto" = libvgm for all, libgme (Sega chips only) if vgm2wav is
+# missing. "libvgm" / "gme" = always that one.
 vgm_engine = "auto"
+# libvgm's core per chip: NUKE = the Nuked cores (cycle-exact, heavier). Others: e.g.
+# YM2612=GPGX (libvgm's default), YM2612=GENS, YM2413=EMU (EMU2413), YMF262=ADLE (AdLibEmu).
+# Empty = libvgm's own defaults.
+vgm_cores = "YM2612=NUKE,YM2151=NUKE,YM2413=NUKE,YM3812=NUKE,YMF262=NUKE"
 # Sequenced GameCube/Wii music (.bms, e.g. Super Mario Galaxy): how much of the game's
 # echo/reverb to add. The game sets this per level, not per song; 0 = dry.
 jaudio_fx_send = 0.35
