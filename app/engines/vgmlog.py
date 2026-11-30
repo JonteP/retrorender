@@ -98,7 +98,8 @@ class Notes:
 
     A chip has no notes, only a pitch and a level that the game's driver keeps changing,
     so notes are found afterwards:
-    - silence, an instrument change or the level jumping up starts a new note;
+    - silence, an instrument change or the level jumping up starts a new note (not
+      within the first ATTACK_S of a note: drivers raise the level in steps there);
     - a pitch within half a semitone of the note's own stays in it;
     - a pitch further off that comes back within MOD_BACK_S (vibrato, trills on one note)
       stays in it too, up to MOD_DEPTH semitones;
@@ -107,6 +108,7 @@ class Notes:
     MOD_DEPTH = 2.0
     MOD_BACK_S = 0.25
     REATTACK = 16                   # level steps up (0-127) that count as a new note
+    ATTACK_S = 0.06                 # ... except while a note is still rising (its attack)
 
     def __init__(self):
         self.channels: list[dict] = []
@@ -174,7 +176,7 @@ class Notes:
         out, cur = [], None     # cur = [ch, start, end, key, vel, inst, centre, last vel, swings]
         for i, (t0, t1, key, vel, inst) in enumerate(segs):
             joined = (cur is not None and abs(t0 - cur[2]) < 1e-6 and inst == cur[5]
-                      and vel <= cur[7] + self.REATTACK)
+                      and (vel <= cur[7] + self.REATTACK or t0 - cur[1] < self.ATTACK_S))
             if joined and abs(key - cur[6]) >= 0.5:
                 joined = abs(key - cur[6]) <= self.MOD_DEPTH and self._modulation(segs, i, cur[6], cur[8])
                 if joined:

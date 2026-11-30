@@ -80,6 +80,17 @@ with tempfile.TemporaryDirectory() as tmp:
     f.write_bytes(vgm(run))
     assert [n[3] for n in analyse(f, 2.0)["notes"]] == [60, 62, 64, 67], analyse(f, 2.0)["notes"]
 
+# a driver's attack: the level rises in steps over three frames, then a real re-strike
+att = b""
+for a in (12, 6, 0):
+    att += bytes([0x50, 0x80 | (A4 & 0xF), 0x50, A4 >> 4, 0x50, 0x90 | a]) + wait(735)
+att += bytes([0x50, 0x98]) + wait(22050) + bytes([0x50, 0x90]) + wait(22050) + bytes([0x50, 0x9F]) + wait(10) + b"\x66"
+with tempfile.TemporaryDirectory() as tmp:
+    f = Path(tmp) / "a.vgm"
+    f.write_bytes(vgm(att))
+    got = analyse(f, 3.0)["notes"]
+    assert [round(n[1], 2) for n in got] == [0.0, 0.55], got
+
 assert mute_env(["SN76496.0.0", "SN76496.0.3", "SN76496.1.2", "junk"]) == "SN76496.0=9,SN76496.1=4"
 assert mute_env([]) == ""
 print("ok")
