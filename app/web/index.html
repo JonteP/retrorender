@@ -305,6 +305,7 @@
   <div class="shead">
     <b>Studio</b><span class="muted" id="sInfo"></span><span style="flex:1"></span>
     <div class="seg"><button id="sZoomOut" title="Show more time">−</button><button id="sSecs" title="Seconds shown (Ctrl/Alt + wheel zooms too)">8 s</button><button id="sZoomIn" title="Show less time">+</button></div>
+    <div class="seg"><button id="sMuteAll" title="Mute all / unmute all">M all</button><button id="sHideAll" title="Hide all / show all">◉ all</button></div>
     <div class="seg"><button id="sLanes" class="on">Lanes</button><button id="sRoll">Roll</button></div>
     <button id="sClose" title="Close">▼</button>
   </div>
@@ -603,12 +604,29 @@ function studioDraw() {
   if (!studio.raf) studio.raf = requestAnimationFrame(studioFrame);
 }
 async function studioToggleMute(i) {
-  const d = studio.data, t = studio.song;
-  if (!d || !t) return;
+  const d = studio.data;
+  if (!d || !d.channels) return;
   const now = new Set(d.channels.filter((c) => studioMuted(c)).map((c) => c.id));
   const id = d.channels[i].id;
   now.has(id) ? now.delete(id) : now.add(id);
-  studioMute[t.id] = [...now];
+  studioSetMute([...now]);
+}
+// all muted -> unmute all, else mute all
+function studioMuteAll() {
+  const d = studio.data;
+  if (!d || !d.channels) return;
+  studioSetMute(d.channels.every((c) => studioMuted(c)) ? [] : d.channels.map((c) => c.id));
+}
+function studioHideAll() {
+  const d = studio.data;
+  if (!d || !d.channels) return;
+  studio.hidden = studio.hidden.size === d.channels.length ? new Set() : new Set(d.channels.map((c, i) => i));
+  studioDraw();
+}
+async function studioSetMute(ids) {
+  const t = studio.song;
+  if (!t) return;
+  studioMute[t.id] = ids;
   studioDraw();
   if (playingId !== t.id) return;
   if (isRemote()) {
@@ -734,6 +752,8 @@ $("#pStudio").onclick = () => studioOpen($("#studio").hidden);
 $("#sClose").onclick = () => studioOpen(false);
 $("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioDraw(); };
 $("#sRoll").onclick = () => { studio.view = "roll"; $("#sRoll").classList.add("on"); $("#sLanes").classList.remove("on"); studioDraw(); };
+$("#sMuteAll").onclick = studioMuteAll;
+$("#sHideAll").onclick = studioHideAll;
 // time zoom: buttons, or Ctrl/Alt + wheel over the notes; remembered
 const studioZoom = (f) => {
   studio.secs = Math.max(1, Math.min(60, studio.secs * f));
