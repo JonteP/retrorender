@@ -93,9 +93,6 @@ with tempfile.TemporaryDirectory() as tmp:
     f = Path(tmp) / "r.vgm"
     f.write_bytes(vgm(run))
     assert [n[3] for n in analyse(f, 2.0)["notes"]] == [60, 62, 64, 67], analyse(f, 2.0)["notes"]
-    # raw: one bar for the whole stretch, the steps in its line
-    (bar,) = analyse(f, 2.0, raw=True)["notes"]
-    assert bar[3] == 60 and [round(p[1]) for p in bar[6]] == [0, 2, 4, 7], bar
 
 # a driver's attack: the level rises in steps over three frames, then a real re-strike
 att = b""
@@ -111,3 +108,52 @@ with tempfile.TemporaryDirectory() as tmp:
 assert mute_env(["SN76496.0.0", "SN76496.0.3", "SN76496.1.2", "junk"]) == "SN76496.0=9,SN76496.1=4"
 assert mute_env([]) == ""
 print("ok")
+
+# --- YM2612 (Mega Drive FM) ---
+YMCLK = 7670453
+
+
+def ymvgm(body: bytes) -> bytes:
+    h = bytearray(0x40)
+    h[0:4] = b"Vgm "
+    struct.pack_into("<II", h, 4, 0x3C + len(body), 0x150)
+    struct.pack_into("<I", h, 0x2C, YMCLK)
+    struct.pack_into("<I", h, 0x34, 0x0C)
+    return bytes(h) + body
+
+
+def ym(a, v, port=0):
+    return bytes([0x52 + port, a, v])
+
+
+def fnum(freq, block=4):
+    return round(freq * 144 * (1 << (21 - block)) / YMCLK)
+
+
+f = fnum(440)
+patch = ym(0xB0, 0x07)                                   # algorithm 7: all four heard
+for slot in range(4):
+    patch += ym(0x30 + 4 * slot, 0x01) + ym(0x40 + 4 * slot, 0x7F if slot else 0x00) + ym(0x50 + 4 * slot, 0x1F)
+body = (patch + ym(0xA4, (4 << 3) | (f >> 8)) + ym(0xA0, f & 0xFF) + ym(0x28, 0xF0) + wait(22050)
+        + ym(0x40, 16) + wait(22050)                     # the carrier 12 dB down
+        + ym(0x28, 0x00) + ym(0x28, 0xF0) + wait(22050)   # key off and on at once: a new note
+        + ym(0x28, 0x00) + wait(100)
+        # DAC: on, a sample from the bank (seek, bytes), then quiet
+        + ym(0x2B, 0x80) + bytes([0x67, 0x66, 0x00]) + struct.pack("<I", 100) + bytes(100)
+        + bytes([0xE0]) + struct.pack("<I", 0) + bytes([0x8F] * 100) + wait(22050) + b"\x66")
+with tempfile.TemporaryDirectory() as tmp:
+    f2 = Path(tmp) / "fm.vgm"
+    f2.write_bytes(ymvgm(body))
+    d = analyse(f2, 3.0)
+    assert [c["name"] for c in d["channels"]] == ["FM 1", "DAC"], d["channels"]
+    fmn = [n for n in d["notes"] if n[0] == 0]
+    assert [(round(n[1], 2), round(n[2], 2), n[3]) for n in fmn] == [(0.0, 1.0, 69), (1.0, 0.5, 69)], fmn
+    # the carrier's level: full, then 12 dB down (a quarter of the 48 dB range)
+    assert [p[2] for p in fmn[0][6]] == [127, 95], fmn[0]
+    assert d["instruments"][fmn[0][5]]["name"] == "FM patch 1 (alg 7)"
+    dac = [n for n in d["notes"] if n[0] == 1]
+    assert len(dac) == 1 and d["instruments"][dac[0][5]]["name"] == "Sample 1", dac
+    assert 0.01 < dac[0][2] < 0.06, dac          # ~34 ms of bytes, then it stops
+
+assert mute_env(["YM2612.0.0", "YM2612.0.6"]) == "YM2612.0=65"
+print("ok: ym2612")

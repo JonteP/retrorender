@@ -84,11 +84,11 @@ class LibvgmEngine(Engine):
             intro_s=h.intro_s, loop_s=h.loop_s, sample_rate=self.sample_rate,
             extra={"chips": h.chips, "date": t.get("date", "")})]
 
-    def analyse(self, path: Path, track: TrackInfo, seconds: float, raw: bool = False):
+    def analyse(self, path: Path, track: TrackInfo, seconds: float):
         """Channels and notes read from the VGM log (engines/vgmlog.py); None for chips
         without a decoder yet."""
         from .vgmlog import analyse
-        return analyse(path, seconds, raw)
+        return analyse(path, seconds)
 
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         want = frames / self.sample_rate

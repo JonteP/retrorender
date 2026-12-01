@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.29.5"
+VERSION = "0.30.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -177,12 +177,12 @@ JOSHW.on_import = lambda rel: (GAIN.enqueue_dir(rel)
 _STUDIO: dict = {}                      # (path, index, mtime, size, seconds) -> analysis
 
 
-def _studio_cached(path: str, index: int, mtime: float, size: int, seconds: float, eng, t, raw=False):
-    key = (path, index, mtime, size, seconds, raw)
+def _studio_cached(path: str, index: int, mtime: float, size: int, seconds: float, eng, t):
+    key = (path, index, mtime, size, seconds)
     if key not in _STUDIO:
         if len(_STUDIO) >= 16:
             _STUDIO.pop(next(iter(_STUDIO)))
-        _STUDIO[key] = eng.analyse(Path(path), t, seconds, raw=raw)
+        _STUDIO[key] = eng.analyse(Path(path), t, seconds)
     return _STUDIO[key]
 
 
@@ -372,8 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         if not getattr(eng, "analyse", None):
             return self._json({"engine": eng.name, "supported": False})
         st = p.stat()
-        d = _studio_cached(str(p), t.index, st.st_mtime, st.st_size, round(pl.seconds, 2), eng, t,
-                           raw=q.get("raw") == "1")
+        d = _studio_cached(str(p), t.index, st.st_mtime, st.st_size, round(pl.seconds, 2), eng, t)
         if d is None:                               # e.g. a VGM whose chips have no decoder yet
             return self._json({"engine": eng.name, "supported": False})
         return self._json(dict(d, engine=eng.name, supported=True))
