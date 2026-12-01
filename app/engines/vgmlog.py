@@ -65,6 +65,15 @@ def commands(d: bytes, seconds: float):
             yield t / VGM_RATE, 0x67, (d[pos + 2] if pos + 2 < len(d) else 0, size)
             pos += 7 + size
             continue
+        if 0x80 <= op <= 0x8F:                          # YM2612 DAC samples from the bank:
+            t0 = t                                      # a run of them is one event, (start, last)
+            while pos < len(d) and 0x80 <= d[pos] <= 0x8F and t < limit:
+                last = t
+                t += d[pos] & 0x0F
+                waited = waited or (d[pos] & 0x0F) > 0
+                pos += 1
+            yield t0 / VGM_RATE, 0x80, (last / VGM_RATE,)
+            continue
         n = _oplen(op)
         if n is None:
             break
@@ -82,10 +91,6 @@ def commands(d: bytes, seconds: float):
         elif 0x70 <= op <= 0x7F:
             t += (op & 0x0F) + 1
             waited = True
-        elif 0x80 <= op <= 0x8F:                        # YM2612 DAC sample from the bank
-            yield t / VGM_RATE, 0x80, args
-            t += op & 0x0F
-            waited = waited or (op & 0x0F) > 0
         else:
             yield t / VGM_RATE, op, args
 
@@ -319,6 +324,8 @@ class YM2612:
         # per channel and operator slot: [phase a/d/s/r/off, attenuation 0-1023]
         self.eg = [[["off", 1023.0] for _ in range(4)] for _ in range(6)]
         self.eg_t = [0.0] * 6
+        self.tick_t = 0.0
+        self.rates: list = [None] * 6              # per channel: the operators' _rates, cached
         self.sounding = [False] * 6
         self.last_vel = [-1] * 6
         self.patch = [""] * 6
@@ -373,11 +380,14 @@ class YM2612:
                 eff(((r[0x80 + i] & 0x0F) << 1) | 1), 1023.0 if sl == 15 else sl * 32.0)
 
     def _eg_run(self, c: int, dt: float):
+        rates = self.rates[c]
+        if rates is None:
+            rates = self.rates[c] = [self._rates(c, slot) for slot in range(4)]
         for slot in range(4):
             op = self.eg[c][slot]
             if op[0] == "off":
                 continue
-            ar, d1r, d2r, rr, sl = self._rates(c, slot)
+            ar, d1r, d2r, rr, sl = rates[slot]
             if op[0] == "a":
                 if ar >= 62:
                     op[1] = 0.0
@@ -465,6 +475,12 @@ class YM2612:
                 self._emit(c, t)
 
     def write(self, t: float, port: int, a: int, v: int):
+        if 0x50 <= a <= 0x8F or 0xA0 <= a <= 0xA6:     # envelope rates or key scaling change
+            o = a & 3
+            if o < 3:
+                c = o + 3 * port
+                self._advance(c, t)                     # run up to now with the old rates
+                self.rates[c] = None
         self.reg[port][a] = v
         if port == 0 and a == 0x28:                     # key on/off
             c = v & 7
@@ -527,25 +543,26 @@ class YM2612:
     def dac_stream(self, t: float, sample, length_s: float | None):
         self._dac_start(t, sample, length_s)
 
-    def dac_sample(self, t: float):
-        """A sample byte written: keeps the sounding sample going, or starts one after a gap."""
+    def dac_sample(self, t: float, last: float | None = None):
+        """Sample bytes written from t to `last`: keep the sounding sample going, or start
+        one after a gap."""
         if not self.dac_on:
             return
         if self.dac_key is None or t - self.dac_last > 0.025:
             if self.dac_key is not None:
                 self._dac_end(self.dac_last)
             self._dac_start(t, ("bank", "?") if self.dac_key is None else self.dac_key[0])
-        self.dac_last = t
+        self.dac_last = t if last is None else max(t, last)
 
     def tick(self, t: float):
         """Moves the envelopes on (at most every EG_STEP) and ends a DAC sample that
-        stopped (stream length passed, or no bytes for a while)."""
-        for c in range(6):
-            if self.sounding[c] and t - self.eg_t[c] >= self.EG_STEP:
-                self._advance(c, t)
-            elif not self.sounding[c]:
-                self._eg_run(c, t - self.eg_t[c])
-                self.eg_t[c] = t
+        stopped (stream length passed, or no bytes for a while). Silent channels catch
+        up at their next write."""
+        if t - self.tick_t >= self.EG_STEP:
+            self.tick_t = t
+            for c in range(6):
+                if self.sounding[c]:
+                    self._advance(c, t)
         if self.dac_key is not None:
             if self.dac_end_at is not None and t >= self.dac_end_at:
                 self._dac_end(self.dac_end_at)
@@ -582,7 +599,7 @@ def analyse(path: Path, seconds: float) -> dict | None:
         elif op in (0xA2, 0xA3) and len(fm) > 1:
             fm[1].write(t, op - 0xA2, a[0], a[1])
         elif op == 0x80 and fm:
-            fm[0].dac_sample(t)
+            fm[0].dac_sample(t, a[0])
         elif op == 0xE0 and fm:
             fm[0].dac_seek(t, struct.unpack_from("<I", a)[0])
         elif op == 0x67 and a[0] == 0x00:
