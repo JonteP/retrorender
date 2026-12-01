@@ -211,3 +211,19 @@ try:
 finally:
     jr.decode = jr_decode
 print("ok: late start")
+
+# --- studio view: a voice's envelope and release are followed ---
+wave = NS(rate=32000, loop=True, loop_start=0, loop_end=320, base_key=60, aw="x.aw", count=400, fmt=3, length=800)
+osc = NS(target=0, rate=1.0, table=[(0, 300, 32767), (0xE, 0, 0)], rel=[(0, 300, 0), (0xF, 0, 0)],
+         scale=1.0, vertex=0.0)                 # attack 0.5 s, hold, release 0.5 s (600 units/s)
+bank = NS(lookup=lambda b, p, k, v: (NS(perc=None, volume=1.0, pitch=1.0, oscs=[osc]),
+                                     NS(volume=1.0, pitch=1.0), wave, {}))
+st = jr.notes(ww, version=1, seconds=2.6, bankset=bank)
+n1, n2 = st["notes"][0], st["notes"][1]
+assert (n1[3], n2[3]) == (60, 64) and abs(n2[1] - 1.0) < 0.01, st["notes"][:2]
+levels = [p[2] for p in n1[6]]
+assert levels[0] == 0 and max(levels) >= 114 and n1[4] == max(levels), levels   # velocity 100: -4 dB
+peak = next(p[0] for p in n1[6] if p[2] == max(levels))
+assert 0.4 < peak < 0.6, n1[6]                  # the attack takes half a second
+assert 1.4 < n1[2] < 1.55, n1                   # held 1 s, then the release
+print("ok: studio levels")

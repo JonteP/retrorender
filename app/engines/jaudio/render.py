@@ -143,10 +143,21 @@ class Env:
         return self.state == 0
 
 
+def wave_samples(w) -> int:
+    """A wave's length in samples, without decoding it."""
+    if w.count:
+        return w.count
+    if w.fmt in (0, 1):
+        return w.length // (9 if w.fmt == 0 else 5) * 16
+    return w.length // (1 if w.fmt == 2 else 2)
+
+
 class Voice:
-    def __init__(self, hit, key, vel, track, release_at, rate, env_inc):
+    def __init__(self, hit, key, vel, track, release_at, rate, env_inc, sound=True):
         ins, reg, w, extra = hit
-        self.pcm = decode(w)
+        # sound=False: followed only (envelope, pitch, position), for the studio view
+        self.pcm = decode(w) if sound else None
+        self.n_samples = len(self.pcm) if sound else wave_samples(w)
         self.w, self.rate = w, rate
         drum = ins.perc is not None
         self.key = 0.0 if drum else key - w.base_key
@@ -184,7 +195,7 @@ class Voice:
         w = self.w
         step = (2.0 ** (state[2] + (self.key + self.sweep) / 12.0)) * self.pitch * (w.rate / self.rate)
         looped = w.loop and w.loop_end > w.loop_start
-        if not looped and self.pos >= len(self.pcm) - 1:
+        if not looped and self.pos >= self.n_samples - 1:
             return False
         self.pos += step * n
         if looped and self.pos >= w.loop_end:
@@ -299,16 +310,34 @@ def channel_label(track: str) -> str:
     return "Main" if track == "root" else "Track " + track.split(".", 1)[1] if track.startswith("root.") else track
 
 
+LINE_DT = 1 / 60                       # how finely the studio view follows a voice (s)
+RELEASE_MAX_S = 6.0                    # a release that holds on is cut after this
+
+
+def level_of(gain: float) -> int:
+    """A voice's gain as a level 0-127, linear in dB over 48 dB (as the chip decoders)."""
+    if gain <= 0:
+        return 0
+    return max(0, min(127, round(127 * (1 + 20 * math.log10(gain) / 48))))
+
+
 def notes(data: bytes, version=2, seconds=180.0, bankset=None, held_mute=()) -> dict:
     """What the sequence plays, for the studio view: channels (tracks with notes, marker
     tracks left out; held-muted ones flagged), notes [channel, start s, length s, key,
-    velocity, instrument] and instruments (bank/program, with the wave archive)."""
+    level, instrument, line] and instruments (bank/program, with the wave archive).
+
+    Each note's voice is followed as the mixer runs it (without sound): its level
+    (velocity, instrument, track volume, envelope; see level_of) and its pitch (bend,
+    portamento) go into the line, and the note lasts through its release. A note whose
+    instrument is not in the banks keeps the sequence's own length and no line."""
     seq = _seq(data, version, max_seconds=seconds + 1.0, loops=10 ** 9)
     seq.run()
     events = sorted(seq.events, key=lambda e: e.tick)
     marker = sync_tracks(events)
     chans, inst_ix, insts, out = {}, {}, [], []
-    prog, open_ = {}, {}
+    prog, state, slots, live = {}, {}, {}, []
+    rate = GAME_RATE
+    env_inc = ENV_UNITS_PER_S * LINE_DT
 
     def inst(track):
         bp = prog.get(track, (0, 0xF0))
@@ -324,42 +353,140 @@ def notes(data: bytes, version=2, seconds=180.0, bankset=None, held_mute=()) -> 
             insts.append({"name": f"Bank {bp[0]} · Prog {bp[1]}", "source": src})
         return inst_ix[bp]
 
-    def close(key, t):
-        n = open_.pop(key, None)
-        if n is not None:
-            n[2] = max(0.01, round(t - n[1], 4))
-
-    def start(track, slot, t, key, vel, dur=None):
+    def new_note(track, t, key, vel):
         if track not in chans:
             chans[track] = len(chans)
-        close((track, slot), t)
         n = [chans[track], round(t, 4), None, key, vel, inst(track)]
         out.append(n)
-        if dur is not None:
-            n[2] = max(0.01, round(dur, 4))
-        else:
-            open_[(track, slot)] = n
+        return n
 
+    def end(rec, t):
+        n = rec["note"]
+        if n[2] is None:
+            n[2] = max(0.01, round(t - n[1], 4))
+
+    def point(rec, t, force=False):
+        """The voice's level and pitch now, into its note's line when they moved."""
+        v, n = rec["voice"], rec["note"]
+        vol, _, bend = state.get(v.track, (1.0, 0.5, 0.0))
+        lev = level_of((v.vel / 127.0) ** 2 * v.vol * vol * max(v.env.value(), 0.0))
+        semi = round(12 * bend + v.sweep, 2)
+        last = rec["last"]
+        if force or last is None or abs(lev - last[0]) >= 2 or abs(semi - last[1]) >= 0.05:
+            rec["line"].append([round(t - n[1], 4), semi, lev])
+            rec["last"] = (lev, semi)
+            n[4] = max(n[4] if rec["line"][1:] else 0, lev, 1)
+        return lev
+
+    def step(t):
+        """Moves the sounding voices on by LINE_DT, up to time t."""
+        nonlocal live
+        keep = []
+        for rec in live:
+            v = rec["voice"]
+            if v.release_at is not None and not v.released and t >= v.release_at:
+                v.release()
+                rec["rel_t"] = t
+            if v.released and rec["rel_t"] is None:
+                rec["rel_t"] = t
+            on = v.advance(LINE_DT * rate, state.get(v.track, (1.0, 0.5, 0.0)))
+            lev = point(rec, t) if on else 0
+            if not on or (v.released and (lev <= 0 or t - rec["rel_t"] > RELEASE_MAX_S)):
+                end(rec, t)
+                for k in [k for k, x in slots.items() if x is rec]:
+                    del slots[k]
+                continue
+            keep.append(rec)
+        live = keep
+
+    def release(rec, t, direct=0):
+        if rec["voice"] is None:
+            end(rec, t)
+        else:
+            if direct:
+                rec["voice"].env.direct = direct      # note-off with its own release time
+            rec["voice"].release()
+
+    def start(e, slot, key, vel, dur, sweep=None):
+        old = slots.pop((e.track, slot), None)
+        if old:
+            release(old, e.time)
+        n = new_note(e.track, e.time, key, vel)
+        hit = None
+        if bankset is not None:
+            bank, prg = prog.get(e.track, (0, 0xF0))
+            try:
+                hit = bankset.lookup(bank, prg, key, vel)
+            except Exception:                   # noqa: BLE001 - the note without a line
+                hit = None
+        rec = {"note": n, "voice": None, "line": [], "last": None, "rel_t": None}
+        if hit:
+            rel = e.time + dur if dur is not None else None
+            v = Voice(hit, key, vel, e.track, rel, rate, env_inc, sound=False)
+            if sweep is not None:                                       # portamento
+                v.sweep_target = sweep[0] - key
+                v.sweep_left = max(1, int(sweep[1] / LINE_DT))
+            rec["voice"] = v
+            n.append(rec["line"])
+            point(rec, e.time, force=True)
+            live.append(rec)
+        elif dur is not None:
+            n[2] = max(0.01, round(dur, 4))
+        slots[(e.track, slot)] = rec
+
+    t = 0.0
     for e in events:
         if e.time > seconds:
             break
-        if e.kind == "prog":
+        while t + LINE_DT <= e.time:
+            t += LINE_DT
+            step(t)
+        if e.kind == "state":
+            state[e.track] = e.a
+        elif e.kind == "prog":
             prog[e.track] = e.a
         elif e.track in marker:
             continue
         elif e.kind == "on":
-            start(e.track, e.a[0], e.time, e.a[1], e.a[2])
+            start(e, e.a[0], e.a[1], e.a[2], None)
         elif e.kind == "gate":
-            start(e.track, 0, e.time, e.a[0], e.a[1], e.a[2])
-        elif e.kind == "tie" and (e.track, 0) in open_:
-            start(e.track, 0, e.time, e.a[0], e.a[1], e.a[2])
-        elif e.kind in ("off", "detach"):
-            close((e.track, e.a[0]), e.time)
-    for k in list(open_):
-        close(k, min(seq.time, seconds))
+            start(e, 0, e.a[0], e.a[1], e.a[2], (e.a[3], e.a[4]) if e.a[3] is not None else None)
+        elif e.kind == "tie" and (e.track, 0) in slots:
+            rec = slots[(e.track, 0)]
+            v = rec["voice"]
+            if v is None:
+                start(e, 0, e.a[0], e.a[1], e.a[2])
+                continue
+            # legato: the same voice retuned; the line goes on in a new note
+            end(rec, e.time)
+            v.key, v.vel = e.a[0] - v.w.base_key, e.a[1]
+            v.release_at = e.time + e.a[2] if e.a[2] is not None else None
+            if e.a[3] is not None:
+                v.sweep, v.sweep_target = 0.0, e.a[3] - e.a[0]
+                v.sweep_left = max(1, int(e.a[4] / LINE_DT))
+            n = new_note(e.track, e.time, e.a[0], e.a[1])
+            rec.update(note=n, line=[], last=None)
+            n.append(rec["line"])
+            point(rec, e.time, force=True)
+        elif e.kind == "off":
+            rec = slots.pop((e.track, e.a[0]), None)
+            if rec:
+                release(rec, e.time, e.a[1] if len(e.a) > 1 else 0)
+        elif e.kind == "detach":                   # JAudio 1: slot freed, note rings on
+            rec = slots.pop((e.track, e.a[0]), None)
+            if rec and rec["voice"] is None:
+                end(rec, e.time)
+    stop = min(seq.time, seconds)
+    while live and t + LINE_DT <= seconds:
+        t += LINE_DT
+        step(t)
+    for rec in list(slots.values()) + live:
+        end(rec, stop if rec["voice"] is None else max(t, rec["note"][1]))
     for n in out:
         if n[2] is None:
             n[2] = 0.01
+        if len(n) > 6 and len(n[6]) <= 1 and (not n[6] or abs(n[6][0][1]) < 0.05):
+            n.pop()                                 # nothing moved: no line
     order = sorted(chans, key=lambda t: [int(x) if x.isdigit() else -1 for x in t.split(".")[1:]])
     remap = {chans[t]: i for i, t in enumerate(order)}
     for n in out:
