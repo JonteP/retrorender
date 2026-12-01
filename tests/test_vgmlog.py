@@ -70,8 +70,19 @@ with tempfile.TemporaryDirectory() as tmp:
     notes = analyse(f, 5.0)["notes"]
     assert [(n[3], round(n[2], 1)) for n in notes] == [(69, 1.0), (81, 1.0)], notes
     # the vibrato is in the note's pitch line: swinging between 0 and +1 semitone
-    assert {round(o) for _, o in notes[0][6]} == {0, 1} and len(notes[0][6]) > 20, notes[0]
+    assert {round(o) for _, o, _ in notes[0][6]} == {0, 1} and len(notes[0][6]) > 20, notes[0]
     assert len(notes[1]) == 6                     # a steady note has no line
+
+# a note fading out carries its level in the line
+fade = psg(0, A4, 0)
+for a in range(1, 15):
+    fade += wait(735) + bytes([0x50, 0x90 | a])
+fade += wait(735) + bytes([0x50, 0x9F]) + wait(10) + b"\x66"
+with tempfile.TemporaryDirectory() as tmp:
+    f = Path(tmp) / "f.vgm"
+    f.write_bytes(vgm(fade))
+    (n,) = analyse(f, 2.0)["notes"]
+    assert [p[2] for p in n[6]] == [round((15 - a) * 127 / 15) for a in range(15)], n
 
 # a quick run C-D-E-G (100 ms each): every step is a note, though D is near C
 run = b""

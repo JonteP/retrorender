@@ -85,7 +85,7 @@ class Engine:
     # The studio view: what plays, per channel. None = the engine cannot tell.
     # {"channels": [{"id", "name", "muted"}], "notes": [[channel, start s, length s, key,
     #  velocity 0-127, instrument, (pitch line)]], "instruments": [{"name", "source"}],
-    #  "seconds"}; the optional pitch line is [[s from the note's start, semitones from
-    #  its key]] where the pitch moves inside the note (vibrato, slides)
+    #  "seconds"}; the optional line is [[s from the note's start, semitones from its
+    #  key, level 0-127]] where pitch or level move inside the note (vibrato, slides, fades)
     # Channels muted by the listener reach render() as track.extra["mute"] (channel ids).
     analyse = None
