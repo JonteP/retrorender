@@ -2,11 +2,13 @@
 
 A VGM is a log of writes to the sound chips with waits between them, so the music can
 be read straight from the file: walk the commands (following the loop), keep each chip's
-registers, and turn them into notes per channel. One decoder per chip family; this one
-knows the SN76489 PSG (Master System, Game Gear, Mega Drive's PSG part).
+registers, and turn them into notes per channel. One decoder per chip family: the
+SN76489 PSG, the AY-3-8910/YM2149 PSG, Yamaha's OPN family (YM2612; YM2203, YM2608 and
+YM2610 with their SSG, rhythm and ADPCM parts) and OPM (YM2151).
 
-Channel ids are "<chip>.<instance>.<channel>" (e.g. "SN76496.0.2"); libvgm takes the
-same numbering for its mute masks (see LibvgmEngine).
+Channel ids are "<chip>.<instance>.<channel>" (e.g. "SN76496.0.2"), numbered as libvgm
+numbers them for its mute masks (see mute_env); "S<n>" is a channel of an OPN chip's
+SSG, which libvgm mutes as a linked device.
 """
 from __future__ import annotations
 
@@ -299,66 +301,61 @@ def fm_level(tl_db: float) -> int:
     return round(127 * max(0.0, 1.0 - tl_db / 48.0))
 
 
-class YM2612:
-    """The Mega Drive's FM chip: six channels of four operators, or five plus the DAC
-    (8-bit samples, register 0x2A, on when 0x2B bit 7 is set).
-    - A note is the chip's key on (register 0x28: channel, operators on).
-    - Pitch: F-number and block (0xA4 latched, then 0xA0): f = fnum * clock / 144 / 2^(21-block).
-    - Level: the carriers' envelopes plus their total level (0x40-0x4F), the loudest
-      carrier; which operators are carriers depends on the channel's algorithm (0xB0).
-      The envelopes (attack, decay, sustain, release, with key scaling) are run as the
-      chip runs them, in steps of EG_STEP; a note lasts through its release.
+class FM:
+    """A Yamaha 4-operator FM chip (OPN and OPM families): channels of four operators.
+    - A note is the chip's key on (the subclass reads which register says it).
+    - Level: the carriers' envelopes plus their total level, the loudest carrier; which
+      operators are carriers depends on the channel's algorithm. The envelopes (attack,
+      decay, sustain, release, with key scaling) are run as the chip runs them, in steps
+      of EG_STEP; a note lasts through its release.
     - Instrument: the channel's patch (algorithm, feedback, the operators' settings and
       the modulators' levels), numbered as they appear.
-    - DAC: a note per sample: a seek in the data bank (0xE0) or a DAC stream started
-      (0x93/0x95), until the next one, the stream's end, or 25 ms without samples."""
+    Subclasses give the registers: op(c, slot, name) for an operator's settings (OPN
+    names: "dt" detune/multiple, "tl", "ar" key scaling/attack, "d1r", "d2r", "rr"
+    sustain level/release), alg_fb(c), key(c) (MIDI key), kc(c) (key code, 5 bits)."""
 
     EG_STEP = 1 / 120                   # how finely the envelopes are followed (s)
     SILENT = 960                        # attenuation (of 1023, 0.094 dB steps) that is silence
+    CHIP = ""
+    NCH = 6
 
-    def __init__(self, notes: Notes, clock: int, inst: int):
-        self.n, self.clock, self.inst = notes, clock or 7670453, inst
-        self.eg_rate = self.clock / 144 / 3            # envelope generator ticks per second
-        self.reg = [bytearray(256), bytearray(256)]
-        self.on = [False] * 6
+    def __init__(self, notes: Notes, inst: int, eg_rate: float):
+        self.n, self.inst = notes, inst
+        self.eg_rate = eg_rate                         # envelope generator ticks per second
+        n = self.NCH
+        self.on = [False] * n
         # per channel and operator slot: [phase a/d/s/r/off, attenuation 0-1023]
-        self.eg = [[["off", 1023.0] for _ in range(4)] for _ in range(6)]
-        self.eg_t = [0.0] * 6
+        self.eg = [[["off", 1023.0] for _ in range(4)] for _ in range(n)]
+        self.eg_t = [0.0] * n
         self.tick_t = 0.0
-        self.rates: list = [None] * 6              # per channel: the operators' _rates, cached
-        self.sounding = [False] * 6
-        self.last_vel = [-1] * 6
-        self.patch = [""] * 6
+        self.rates: list = [None] * n              # per channel: the operators' _rates, cached
+        self.sounding = [False] * n
+        self.last_vel = [-1] * n
+        self.patch = [""] * n
         self.patches: dict = {}
-        self.dac_on = False
-        self.dac_key = None             # (sample id, start) of the sounding sample
-        self.dac_last = -1.0
-        self.dac_end_at = None
-        self.samples: dict = {}
 
-    def _ch(self, c: int):
-        """port, register offset of channel c (0-5)"""
-        return (0, c) if c < 3 else (1, c - 3)
+    # --- per chip ---
+    def op(self, c: int, slot: int, name: str) -> int:
+        raise NotImplementedError
 
-    def _key(self, c: int):
-        port, o = self._ch(c)
-        r = self.reg[port]
-        fnum = ((r[0xA4 + o] & 7) << 8) | r[0xA0 + o]
-        block = (r[0xA4 + o] >> 3) & 7
-        if not fnum:
-            return None
-        return key_of(fnum * self.clock / 144.0 / (1 << (21 - block)))
+    def alg_fb(self, c: int) -> int:
+        raise NotImplementedError
 
-    def _kc(self, c: int) -> int:
-        """Key code (block and the top F-number bits), for the envelopes' key scaling."""
-        port, o = self._ch(c)
-        r = self.reg[port]
-        fnum = ((r[0xA4 + o] & 7) << 8) | r[0xA0 + o]
-        block = (r[0xA4 + o] >> 3) & 7
-        b10, b9, b8, b7 = (fnum >> 10) & 1, (fnum >> 9) & 1, (fnum >> 8) & 1, (fnum >> 7) & 1
-        n3 = (b10 & (b9 | b8 | b7)) | ((1 - b10) & b9 & b8 & b7)
-        return (block << 2) | (b10 << 1) | n3
+    def key(self, c: int) -> float | None:
+        raise NotImplementedError
 
+    def kc(self, c: int) -> int:
+        raise NotImplementedError
+
+    def cid(self, c: int):
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        return f"{self.CHIP}.{self.inst}.{c}", f"FM {c + 1}{suffix}"
+
+    def quiet(self, c: int) -> bool:
+        """The channel is used for something else now (the YM2612's DAC)."""
+        return False
+
+    # --- envelopes ---
     def _speed(self, rate: int) -> float:
         """Envelope steps per second at an effective rate 0-63: the chip updates every
         2^(11 - rate/4) ticks by 1-1.75 steps, and by more at the top rates."""
@@ -369,15 +366,13 @@ class YM2612:
 
     def _rates(self, c: int, slot: int):
         """Effective attack, decay, sustain and release rates, and the sustain level."""
-        port, o = self._ch(c)
-        r = self.reg[port]
-        i = 4 * slot + o
-        ks = r[0x50 + i] >> 6
-        kc = self._kc(c) >> (3 - ks)
+        ks_ar, rr = self.op(c, slot, "ar"), self.op(c, slot, "rr")
+        kc = self.kc(c) >> (3 - (ks_ar >> 6))
         eff = lambda v: min(63, 2 * v + kc) if v else 0          # noqa: E731
-        sl = r[0x80 + i] >> 4
-        return (eff(r[0x50 + i] & 0x1F), eff(r[0x60 + i] & 0x1F), eff(r[0x70 + i] & 0x1F),
-                eff(((r[0x80 + i] & 0x0F) << 1) | 1), 1023.0 if sl == 15 else sl * 32.0)
+        sl = rr >> 4
+        return (eff(ks_ar & 0x1F), eff(self.op(c, slot, "d1r") & 0x1F),
+                eff(self.op(c, slot, "d2r") & 0x1F), eff(((rr & 0x0F) << 1) | 1),
+                1023.0 if sl == 15 else sl * 32.0)
 
     def _eg_run(self, c: int, dt: float):
         rates = self.rates[c]
@@ -409,10 +404,8 @@ class YM2612:
 
     def _level(self, c: int) -> int:
         """The loudest carrier: its envelope plus its total level, as a level 0-127."""
-        port, o = self._ch(c)
-        r = self.reg[port]
-        alg = r[0xB0 + o] & 7
-        att = [self.eg[c][slot][1] + (r[0x40 + 4 * slot + o] & 0x7F) * 8
+        alg = self.alg_fb(c) & 7
+        att = [self.eg[c][slot][1] + (self.op(c, slot, "tl") & 0x7F) * 8
                for slot in range(4) if SLOT_OP[slot] in CARRIERS[alg]]
         best = min(att) if att else 1023
         return 0 if best >= self.SILENT else fm_level(best * 0.09375)
@@ -428,7 +421,7 @@ class YM2612:
         self.eg_t[c] = t
 
     def _emit(self, c: int, t: float, strike: bool = False):
-        cid, name = self._cid(c)
+        cid, name = self.cid(c)
         vel = self._level(c)
         if vel <= 0 and not self.on[c]:
             if self.sounding[c]:
@@ -437,85 +430,300 @@ class YM2612:
             self.last_vel[c] = -1
             return
         if strike or abs(vel - self.last_vel[c]) >= 2:
-            self.n.set(cid, name, t, self._key(c), max(1, vel), self.patch[c], strike=strike)
+            self.n.set(cid, name, t, self.key(c), max(1, vel), self.patch[c], strike=strike)
             self.last_vel[c] = vel
 
     def _patch(self, c: int) -> str:
-        port, o = self._ch(c)
-        r = self.reg[port]
-        alg = r[0xB0 + o] & 7
-        sig = [r[0xB0 + o] & 0x3F]
+        af = self.alg_fb(c)
+        alg = af & 7
+        sig = [af & 0x3F]
         for slot in range(4):
-            for base in (0x30, 0x50, 0x60, 0x70, 0x80, 0x90):
-                sig.append(r[base + 4 * slot + o])
+            for name in ("dt", "ar", "d1r", "d2r", "rr", "ssg"):
+                sig.append(self.op(c, slot, name))
             if SLOT_OP[slot] not in CARRIERS[alg]:
-                sig.append(r[0x40 + 4 * slot + o] & 0x7F)   # modulators' levels shape the sound
+                sig.append(self.op(c, slot, "tl") & 0x7F)   # modulators' levels shape the sound
         sig = bytes(sig)
         if sig not in self.patches:
             self.patches[sig] = f"FM patch {len(self.patches) + 1} (alg {alg})"
         return self.patches[sig]
 
-    def _cid(self, c: int):
-        suffix = f" ({self.inst + 1})" if self.inst else ""
-        return f"YM2612.{self.inst}.{c}", (f"FM {c + 1}" if c < 6 else "DAC") + suffix
+    # --- what the register writes mean ---
+    def rates_change(self, c: int, t: float):
+        """An envelope rate or the key scaling of channel c is about to change."""
+        self._advance(c, t)                             # run up to now with the old rates
+        self.rates[c] = None
 
-    def _update(self, t: float, c: int, strike: bool = False):
+    def key_onoff(self, t: float, c: int, now: bool):
+        self._advance(c, t)
+        was = self.on[c]
+        self.on[c] = now
+        if now and not was:
+            self.patch[c] = self._patch(c)
+            for op in self.eg[c]:
+                op[0] = "a"                     # the attack starts from where it is
+            self._eg_run(c, 0.0)                # (the fastest attacks are instant)
+            self.update(t, c, strike=True)
+        elif was and not now:
+            for op in self.eg[c]:
+                if op[0] != "off":
+                    op[0] = "r"
+            self._emit(c, t)
+
+    def changed(self, t: float, c: int):
+        """Channel c's pitch, level or algorithm was written."""
+        self._advance(c, t)
+        if self.sounding[c]:
+            self.update(t, c)
+
+    def update(self, t: float, c: int, strike: bool = False):
         """The channel's pitch or level changed at t (a register write)."""
-        if c == 5 and self.dac_on:
-            return                                      # channel 6 is the DAC
+        if self.quiet(c):
+            return
         if self.sounding[c] or strike:
-            cid, name = self._cid(c)
+            cid, name = self.cid(c)
             if strike:
                 self.sounding[c] = True
                 self._emit(c, t, strike=True)
             elif self._level(c) > 0 or self.on[c]:
-                self.n.set(cid, name, t, self._key(c), max(1, self._level(c)), self.patch[c])
+                self.n.set(cid, name, t, self.key(c), max(1, self._level(c)), self.patch[c])
                 self.last_vel[c] = self._level(c)
             else:
                 self._emit(c, t)
 
+    def tick(self, t: float):
+        """Moves the envelopes on (at most every EG_STEP). Silent channels catch up at
+        their next write."""
+        if t - self.tick_t >= self.EG_STEP:
+            self.tick_t = t
+            for c in range(self.NCH):
+                if self.sounding[c]:
+                    self._advance(c, t)
+
+    def finish(self, t: float):
+        self.tick(t)
+
+
+class OPN(FM):
+    """The OPN family (YM2203, YM2608, YM2610, YM2612): channels 1-3 on port 0, 4-6 on
+    port 1; key on in register 0x28 (channel, operators on); pitch from F-number and
+    block (0xA4 latched, then 0xA0): f = fnum * fs / 2^(21-block), fs = clock / FS_DIV."""
+    OPREG = {"dt": 0x30, "tl": 0x40, "ar": 0x50, "d1r": 0x60, "d2r": 0x70, "rr": 0x80, "ssg": 0x90}
+    FS_DIV = 144                        # the FM sample rate is clock / FS_DIV
+    PRESCALE = {}                       # register -> FS_DIV it sets (0x2D-0x2F)
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.clock = clock
+        self.fs_div = self.FS_DIV
+        self.reg = [bytearray(256), bytearray(256)]
+        super().__init__(notes, inst, clock / self.fs_div / 3)
+
+    def _ch(self, c: int):
+        """port, register offset of channel c"""
+        return (0, c) if c < 3 else (1, c - 3)
+
+    def op(self, c, slot, name):
+        port, o = self._ch(c)
+        return self.reg[port][self.OPREG[name] + 4 * slot + o]
+
+    def alg_fb(self, c):
+        port, o = self._ch(c)
+        return self.reg[port][0xB0 + o]
+
+    def _fnum(self, c):
+        port, o = self._ch(c)
+        r = self.reg[port]
+        return ((r[0xA4 + o] & 7) << 8) | r[0xA0 + o], (r[0xA4 + o] >> 3) & 7
+
+    def key(self, c):
+        fnum, block = self._fnum(c)
+        if not fnum:
+            return None
+        return key_of(fnum * self.clock / self.fs_div / (1 << (21 - block)))
+
+    def kc(self, c):
+        """Key code (block and the top F-number bits), for the envelopes' key scaling."""
+        fnum, block = self._fnum(c)
+        b10, b9, b8, b7 = (fnum >> 10) & 1, (fnum >> 9) & 1, (fnum >> 8) & 1, (fnum >> 7) & 1
+        n3 = (b10 & (b9 | b8 | b7)) | ((1 - b10) & b9 & b8 & b7)
+        return (block << 2) | (b10 << 1) | n3
+
     def write(self, t: float, port: int, a: int, v: int):
         if 0x50 <= a <= 0x8F or 0xA0 <= a <= 0xA6:     # envelope rates or key scaling change
             o = a & 3
-            if o < 3:
-                c = o + 3 * port
-                self._advance(c, t)                     # run up to now with the old rates
-                self.rates[c] = None
+            if o < 3 and o + 3 * port < self.NCH:
+                self.rates_change(o + 3 * port, t)
         self.reg[port][a] = v
         if port == 0 and a == 0x28:                     # key on/off
             c = v & 7
             c = c if c < 3 else c - 1 if c in (4, 5, 6) else None
-            if c is None:
-                return
-            self._advance(c, t)
-            was, now = self.on[c], bool(v & 0xF0)
-            self.on[c] = now
-            if now and not was:
-                self.patch[c] = self._patch(c)
-                for op in self.eg[c]:
-                    op[0] = "a"                     # the attack starts from where it is
-                self._eg_run(c, 0.0)                # (the fastest attacks are instant)
-                self._update(t, c, strike=True)
-            elif was and not now:
-                for op in self.eg[c]:
-                    if op[0] != "off":
-                        op[0] = "r"
-                self._emit(c, t)
-        elif port == 0 and a == 0x2B:
+            if c is not None and c < self.NCH:
+                self.key_onoff(t, c, bool(v & 0xF0))
+        elif port == 0 and a in self.PRESCALE:
+            self.fs_div = self.PRESCALE[a]
+            self.eg_rate = self.clock / self.fs_div / 3
+            self.rates = [None] * self.NCH
+        elif 0xA0 <= a <= 0xA2 or 0x40 <= a <= 0x4F or 0xB0 <= a <= 0xB2:
+            o = a & 3
+            if o < 3 and o + 3 * port < self.NCH:
+                self.changed(t, o + 3 * port)
+
+
+class AY:
+    """The AY-3-8910 / YM2149 PSG, alone or as the SSG part of the YM2203/2608/2610: three
+    square channels, each with the noise mixed in or not (register 7, bits off = on).
+    Tone period: registers 0-5 (12 bits), f = clock / (16 * period); noise period:
+    register 6; volume: registers 8-10 (bit 4: the envelope generator sets it, shown at
+    full). A channel with neither tone nor noise (sample playback by volume) is silent."""
+
+    def __init__(self, notes: Notes, clock: float, chip: str, inst: int, prefix: str = "",
+                 label: str = "PSG"):
+        self.n, self.clock, self.chip, self.inst = notes, clock or 1789772, chip, inst
+        self.prefix, self.label = prefix, label
+        self.r = bytearray(16)
+        self.r[7] = 0x3F
+
+    def write(self, t: float, a: int, v: int):
+        if a > 15:
+            return
+        self.r[a] = v
+        if a <= 5:
+            self.update(t, a >> 1)
+        elif a in (6, 7):
+            for c in range(3):
+                self.update(t, c)
+        elif 8 <= a <= 10:
+            self.update(t, a - 8)
+
+    def update(self, t: float, c: int):
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        cid = f"{self.chip}.{self.inst}.{self.prefix}{c}"
+        name = f"{self.label} {'ABC'[c]}{suffix}"
+        tone, noise = not (self.r[7] >> c) & 1, not (self.r[7] >> (c + 3)) & 1
+        amp = self.r[8 + c]
+        env = bool(amp & 0x10)
+        vel = 127 if env else round((amp & 0x0F) * 127 / 15)
+        if not (tone or noise) or vel <= 0:
+            self.n.set(cid, name, t, None, 0, "")
+            return
+        if tone:
+            p = self.r[2 * c] | (self.r[2 * c + 1] & 0x0F) << 8
+            # very short periods are not notes (a carrier for samples)
+            key = key_of(self.clock / (16 * p)) if p >= 8 else None
+            inst = "Square + noise" if noise else "Square"
+        else:
+            p = (self.r[6] & 0x1F) or 1
+            key = max(0.0, min(127.0, key_of(self.clock / (16 * p))))
+            inst = "Noise"
+        if env:
+            inst += " (envelope)"
+        self.n.set(cid, name, t, key, vel, inst)
+
+
+class Shots:
+    """One-shot notes (drums, samples): a hit lasts its length or until the next hit
+    on the channel, or a key off."""
+
+    def __init__(self, notes: Notes):
+        self.n = notes
+        self.open: dict = {}                # cid -> (name, start, end or None)
+
+    def hit(self, cid: str, name: str, t: float, key: float, vel: int, inst: str,
+            length_s: float | None):
+        self.stop(cid, t)
+        self.n.set(cid, name, t, key, max(1, vel), inst, strike=True)
+        self.open[cid] = (name, t, t + length_s if length_s else None)
+
+    def stop(self, cid: str, t: float):
+        if cid in self.open:
+            name, t0, end = self.open.pop(cid)
+            end = t if end is None else min(t, end)
+            self.n.set(cid, name, max(end, t0 + 0.002), None, 0, "", strike=False)
+
+    def tick(self, t: float):
+        for cid, (_, _, end) in list(self.open.items()):
+            if end is not None and t >= end:
+                self.stop(cid, end)
+
+
+def _db_level(att_db: float) -> int:
+    return fm_level(max(0.0, att_db))
+
+
+class ADPCM:
+    """The OPNA/OPNB delta-T ADPCM channel (YM2608's "ADPCM", YM2610's "ADPCM-B"): one
+    sample voice played at a pitch. Registers from `base`: +0 control (bit 7 start, bit 4
+    repeat, bit 0 reset), +1 control 2, +2/+3 start, +4/+5 end (address units), +9/+10
+    delta-N (rate = delta-N / 65536 * fs), +11 level (linear). A sample is a note; its
+    key is the rate (C4 = 16 kHz), so the same sample at another rate shows its pitch."""
+
+    def __init__(self, shots: Shots, cid: str, name: str, fs: float, base: int, unit_shift):
+        self.s, self.cid, self.name, self.fs, self.base = shots, cid, name, fs, base
+        self.unit_shift = unit_shift        # int, or a function of control 2
+        self.r = bytearray(16)
+        self.samples: dict = {}
+        self.playing = False
+
+    def write(self, t: float, a: int, v: int):
+        a -= self.base
+        if not 0 <= a < 16:
+            return
+        self.r[a] = v
+        r = self.r
+        if a == 0:
+            if v & 0x80 and not v & 0x01:
+                start, end = r[2] | r[3] << 8, r[4] | r[5] << 8
+                if start not in self.samples:
+                    self.samples[start] = len(self.samples)
+                rate = (r[9] | r[10] << 8) / 65536 * self.fs
+                shift = self.unit_shift(r[1]) if callable(self.unit_shift) else self.unit_shift
+                n = max(0, end - start + 1) << shift
+                length = None if v & 0x10 or not rate else 2 * n / rate
+                key = 60 + 12 * math.log2(rate / 16000) if rate else 60
+                self.s.hit(self.cid, self.name, t, max(0.0, min(127.0, key)), self._vel(),
+                           f"{self.name} sample {self.samples[start] + 1}", length)
+                self.playing = True
+            elif self.playing:
+                self.s.stop(self.cid, t)
+                self.playing = False
+
+    def _vel(self) -> int:
+        lv = self.r[11]
+        return _db_level(-20 * math.log10(lv / 255)) if lv else 0
+
+
+class YM2612(OPN):
+    """The Mega Drive's FM chip: six channels, or five plus the DAC (8-bit samples,
+    register 0x2A, on when 0x2B bit 7 is set).
+    - DAC: a note per sample: a seek in the data bank (0xE0) or a DAC stream started
+      (0x93/0x95), until the next one, the stream's end, or 25 ms without samples."""
+    CHIP = "YM2612"
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        super().__init__(notes, clock or 7670453, inst)
+        self.dac_on = False
+        self.dac_key = None             # (sample id, start) of the sounding sample
+        self.dac_last = -1.0
+        self.dac_end_at = None
+        self.samples: dict = {}
+
+    def cid(self, c):
+        if c == 6:
+            suffix = f" ({self.inst + 1})" if self.inst else ""
+            return f"YM2612.{self.inst}.6", "DAC" + suffix
+        return super().cid(c)
+
+    def quiet(self, c):
+        return c == 5 and self.dac_on                   # channel 6 is the DAC
+
+    def write(self, t, port, a, v):
+        super().write(t, port, a, v)
+        if port == 0 and a == 0x2B:
             self.dac_on = bool(v & 0x80)
             if not self.dac_on:
                 self._dac_end(t)
         elif port == 0 and a == 0x2A:
             self.dac_sample(t)
-        elif 0xA0 <= a <= 0xA2 or 0x40 <= a <= 0x4F or 0xB0 <= a <= 0xB2:
-            o = a & 3
-            if o < 3:
-                c = o + 3 * port
-                self._advance(c, t)
-                if self.sounding[c]:
-                    self._update(t, c)
 
-    # --- DAC ---
     def _dac_start(self, t: float, sample, length_s: float | None = None):
         if not self.dac_on:
             return
@@ -523,7 +731,7 @@ class YM2612:
         if sample not in self.samples:
             self.samples[sample] = len(self.samples)
         k = self.samples[sample]
-        cid, name = self._cid(6)
+        cid, name = self.cid(6)
         # each sample its own row, so drums read like a drum map
         self.n.set(cid, name, t, 36 + (k % 48), 110, f"Sample {k + 1}", strike=True)
         self.dac_key = (sample, t)
@@ -533,7 +741,7 @@ class YM2612:
     def _dac_end(self, t: float):
         if self.dac_key is not None:
             end = t if self.dac_end_at is None else min(t, self.dac_end_at)
-            cid, name = self._cid(6)
+            cid, name = self.cid(6)
             self.n.set(cid, name, max(end, self.dac_key[1] + 0.002), None, 0, "", strike=False)
             self.dac_key = None
 
@@ -555,19 +763,180 @@ class YM2612:
         self.dac_last = t if last is None else max(t, last)
 
     def tick(self, t: float):
-        """Moves the envelopes on (at most every EG_STEP) and ends a DAC sample that
-        stopped (stream length passed, or no bytes for a while). Silent channels catch
-        up at their next write."""
-        if t - self.tick_t >= self.EG_STEP:
-            self.tick_t = t
-            for c in range(6):
-                if self.sounding[c]:
-                    self._advance(c, t)
+        """Also ends a DAC sample that stopped (stream length passed, or no bytes for a
+        while)."""
+        super().tick(t)
         if self.dac_key is not None:
             if self.dac_end_at is not None and t >= self.dac_end_at:
                 self._dac_end(self.dac_end_at)
             elif self.dac_end_at is None and t - self.dac_last > 0.025:
                 self._dac_end(self.dac_last + 0.001)
+
+    def finish(self, t):
+        self.tick(t)
+        self._dac_end(t)
+
+
+class YM2203(OPN):
+    """OPN (PC-88/98, arcade): three FM channels and an SSG (registers 0x00-0x0F)."""
+    CHIP, NCH, FS_DIV = "YM2203", 3, 72
+    PRESCALE = {0x2D: 72, 0x2E: 36, 0x2F: 24}
+    SSG_DIV = 2                         # the SSG runs at clock / SSG_DIV (AY terms)
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        super().__init__(notes, clock or 3993600, inst)
+        self.ssg = AY(notes, self.clock / self.SSG_DIV, self.CHIP, inst, "S", "SSG")
+        self.shots = Shots(notes)
+
+    def write(self, t, port, a, v):
+        if port == 0 and a < 0x10:
+            self.ssg.write(t, a, v)
+        else:
+            super().write(t, port, a, v)
+
+    def tick(self, t):
+        super().tick(t)
+        self.shots.tick(t)
+
+    def finish(self, t):
+        super().finish(t)
+        for cid in list(self.shots.open):
+            self.shots.stop(cid, t)
+
+
+class YM2608(YM2203):
+    """OPNA (PC-98): six FM channels, the SSG, six rhythm sounds from its ROM (port 0,
+    0x10: key on bits 0-5, bit 7 = off; 0x11 total level, 0x18-0x1D each one's level)
+    and a delta-T ADPCM channel (port 1, 0x00-0x0F)."""
+    CHIP, NCH, FS_DIV = "YM2608", 6, 144
+    PRESCALE = {0x2D: 144, 0x2E: 72, 0x2F: 48}
+    SSG_DIV = 4
+    RHYTHM = (("Bass drum", 36, 0.3), ("Snare", 38, 0.2), ("Top cymbal", 49, 0.6),
+              ("Hi-hat", 42, 0.15), ("Tom", 45, 0.3), ("Rim shot", 37, 0.1))
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, clock or 7987200, inst)
+        suffix = f" ({inst + 1})" if inst else ""
+        self.adpcm = ADPCM(self.shots, f"{self.CHIP}.{inst}.12", "ADPCM" + suffix,
+                           self.clock / 144, 0x00, lambda c2: 5 if c2 & 2 else 2)
+
+    def write(self, t, port, a, v):
+        if port == 0 and 0x10 <= a <= 0x1D:
+            self.reg[0][a] = v
+            if a == 0x10:
+                suffix = f" ({self.inst + 1})" if self.inst else ""
+                for k, (name, key, length) in enumerate(self.RHYTHM):
+                    if not (v >> k) & 1:
+                        continue
+                    cid = f"{self.CHIP}.{self.inst}.{6 + k}"
+                    if v & 0x80:
+                        self.shots.stop(cid, t)
+                    else:
+                        att = (63 - (self.reg[0][0x11] & 0x3F)) * 0.75 + (31 - (self.reg[0][0x18 + k] & 0x1F)) * 0.75
+                        self.shots.hit(cid, f"Rhythm{suffix}", t, key, _db_level(att), name, length)
+        elif port == 1 and a < 0x10:
+            self.adpcm.write(t, a, v)
+        else:
+            super().write(t, port, a, v)
+
+
+class YM2610(YM2203):
+    """OPNB (Neo Geo): four FM channels (six on the YM2610B), the SSG, six ADPCM-A
+    sample channels (port 1: 0x00 key on bits 0-5, bit 7 = off; 0x01 total level, 0x08-
+    0x0D levels, 0x10-0x2D start and end in 256-byte units, 18.5 kHz) and ADPCM-B (port 0,
+    0x10-0x1F)."""
+    CHIP, NCH, FS_DIV = "YM2610", 6, 144
+    SSG_DIV = 4
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, clock or 8000000, inst)
+        suffix = f" ({inst + 1})" if inst else ""
+        self.adpcm = ADPCM(self.shots, f"{self.CHIP}.{inst}.12", "ADPCM-B" + suffix,
+                           self.clock / 144, 0x10, 8)
+        self.pcm = bytearray(0x30)
+        self.samples: dict = {}
+
+    def write(self, t, port, a, v):
+        if port == 0 and 0x10 <= a <= 0x1F:
+            self.adpcm.write(t, a, v)
+        elif port == 1 and a < 0x30:
+            self.pcm[a] = v
+            if a == 0x00:
+                suffix = f" ({self.inst + 1})" if self.inst else ""
+                r = self.pcm
+                for k in range(6):
+                    if not (v >> k) & 1:
+                        continue
+                    cid, name = f"{self.CHIP}.{self.inst}.{6 + k}", f"ADPCM-A {k + 1}{suffix}"
+                    if v & 0x80:
+                        self.shots.stop(cid, t)
+                        continue
+                    start, end = r[0x10 + k] | r[0x18 + k] << 8, r[0x20 + k] | r[0x28 + k] << 8
+                    if start not in self.samples:
+                        self.samples[start] = len(self.samples)
+                    ix = self.samples[start]
+                    length = max(1, end - start + 1) * 256 * 2 / (self.clock / 432)
+                    att = (63 - (r[0x01] & 0x3F)) * 0.75 + (31 - (r[0x08 + k] & 0x1F)) * 0.75
+                    # each sample its own row, as the YM2612's DAC
+                    self.shots.hit(cid, name, t, 36 + ix % 48, _db_level(att),
+                                   f"ADPCM-A sample {ix + 1}", length)
+        else:
+            super().write(t, port, a, v)
+
+
+class YM2151(FM):
+    """OPM (arcade, X68000, Sharp X1): eight channels. Key on: register 0x08 (channel,
+    operators on in bits 3-6). Pitch: key code 0x28+ch (octave, note of 16 with every
+    fourth unused, C# first) and key fraction 0x30+ch (64ths of a semitone); A4 = 440 Hz
+    at 3.579545 MHz. Operators at 0x40-0xFF in OPN order (op 1, 3, 2, 4)."""
+    CHIP, NCH = "YM2151", 8
+    OPREG = {"dt": 0x40, "tl": 0x60, "ar": 0x80, "d1r": 0xA0, "d2r": 0xC0, "rr": 0xE0}
+
+    def __init__(self, notes, clock, inst):
+        self.clock = clock or 3579545
+        self.reg = bytearray(256)
+        super().__init__(notes, inst, self.clock / 64 / 3)
+
+    def op(self, c, slot, name):
+        if name == "ssg":
+            return 0
+        return self.reg[self.OPREG[name] + 8 * slot + c]
+
+    def alg_fb(self, c):
+        return self.reg[0x20 + c] & 0x3F
+
+    def key(self, c):
+        kc = self.reg[0x28 + c]
+        octv, note = (kc >> 4) & 7, kc & 0x0F
+        semi = note - note // 4                  # 0 = C#, ... 11 = C (an octave up)
+        return (13 + 12 * octv + semi + (self.reg[0x30 + c] >> 2) / 64
+                + 12 * math.log2(self.clock / 3579545))
+
+    def kc(self, c):
+        return (self.reg[0x28 + c] >> 2) & 0x1F
+
+    def write(self, t, a, v):
+        if 0x80 <= a or 0x28 <= a <= 0x2F:            # envelope rates or key scaling change
+            c = a & 7
+            self.rates_change(c, t)
+        self.reg[a] = v
+        if a == 0x08:
+            self.key_onoff(t, v & 7, bool(v & 0x78))
+        elif 0x20 <= a <= 0x37 or 0x60 <= a <= 0x7F:
+            self.changed(t, a & 7)
+
+
+# chips read here: header clock offset, class, (command -> port) for the first chip and
+# for the second (dual chips: bit 30 of the clock)
+CHIPS = (
+    (0x0C, SN76489, {0x50: 0}, {0x30: 0}),
+    (0x2C, YM2612, {0x52: 0, 0x53: 1}, {0xA2: 0, 0xA3: 1}),
+    (0x30, YM2151, {0x54: 0}, {0xA4: 0}),
+    (0x44, YM2203, {0x55: 0}, {0xA5: 0}),
+    (0x48, YM2608, {0x56: 0, 0x57: 1}, {0xA6: 0, 0xA7: 1}),
+    (0x4C, YM2610, {0x58: 0, 0x59: 1}, {0xA8: 0, 0xA9: 1}),
+    (0x74, "AY8910", {0xA0: 0}, {}),
+)
 
 
 def analyse(path: Path, seconds: float) -> dict | None:
@@ -576,32 +945,54 @@ def analyse(path: Path, seconds: float) -> dict | None:
     if d[:4] != b"Vgm ":
         return None
     u32 = lambda o: struct.unpack_from("<I", d, o)[0] if o + 4 <= len(d) else 0   # noqa: E731
-    sn_clock, ym_clock = u32(0x0C), u32(0x2C) if u32(0x08) >= 0x110 else 0
-    if not sn_clock & 0x3FFFFFFF and not ym_clock & 0x3FFFFFFF:
-        return None
+    ver = u32(0x08)
+    head_end = 0x34 + u32(0x34) if ver >= 0x150 and u32(0x34) else 0x40
     notes = Notes()
-    psg, fm = [], []
-    if sn_clock & 0x3FFFFFFF:
-        psg = [SN76489(notes, sn_clock & 0x3FFFFFFF, i) for i in range(2 if sn_clock & 0x40000000 else 1)]
-    if ym_clock & 0x3FFFFFFF:
-        fm = [YM2612(notes, ym_clock & 0x3FFFFFFF, i) for i in range(2 if ym_clock & 0x40000000 else 1)]
+    route: dict = {}                       # command -> (chip, port)
+    chips: list = []
+    fm = None                              # the YM2612, for the DAC commands
+    for off, cls, first, second in CHIPS:
+        clock = u32(off) if off + 4 <= head_end else 0
+        if not clock & 0x3FFFFFFF:
+            continue
+        n = 2 if clock & 0x40000000 else 1
+        for i in range(n):
+            if cls == "AY8910":
+                ay_clock = clock & 0x3FFFFFFF
+                if 0x7A <= head_end and d[0x79] & 0x10:        # YM2149 with pin 26 low
+                    ay_clock /= 2
+                chip = AY(notes, ay_clock, "AY8910", i)
+            else:
+                chip = cls(notes, clock & 0x3FFFFFFF, i)
+            chips.append(chip)
+            if cls is YM2612 and i == 0:
+                fm = chip
+            for op, port in (first if i == 0 else second).items():
+                route[op] = (chip, port)
+            if cls == "AY8910" and i == 1:
+                route[0xA0] = ("ay2", route[0xA0][0], chip)
+    if not chips:
+        return None
+    ticking = [c for c in chips if hasattr(c, "tick")]
     blocks: list[int] = []                  # sizes of the YM2612 PCM data blocks, in order
     stream_rate: dict = {}                  # DAC stream id -> sample rate
     for t, op, a in commands(d, seconds):
-        if fm:
-            fm[0].tick(t)
-        if op == 0x50 and psg:
-            psg[0].write(t, a[0])
-        elif op == 0x30 and len(psg) > 1:
-            psg[1].write(t, a[0])
-        elif op in (0x52, 0x53) and fm:
-            fm[0].write(t, op - 0x52, a[0], a[1])
-        elif op in (0xA2, 0xA3) and len(fm) > 1:
-            fm[1].write(t, op - 0xA2, a[0], a[1])
+        for c in ticking:
+            c.tick(t)
+        r = route.get(op)
+        if r is not None:
+            if r[0] == "ay2":                           # AY8910: bit 7 of the register = chip 2
+                (r[2] if a[0] & 0x80 else r[1]).write(t, a[0] & 0x7F, a[1])
+            elif isinstance(r[0], SN76489):
+                r[0].write(t, a[0])
+            elif isinstance(r[0], (AY, YM2151)):
+                r[0].write(t, a[0], a[1])
+            else:
+                r[0].write(t, r[1], a[0], a[1])
         elif op == 0x80 and fm:
-            fm[0].dac_sample(t, a[0])
+            fm.dac_sample(t, a[0])
         elif op == 0xE0 and fm:
-            fm[0].dac_seek(t, struct.unpack_from("<I", a)[0])
+            fm.dac_seek(t, struct.unpack_from("<I", a)[0])
         elif op == 0x67 and a[0] == 0x00:
             blocks.append(a[1])
         elif op == 0x92 and fm:
@@ -610,15 +1001,15 @@ def analyse(path: Path, seconds: float) -> dict | None:
             sid, blk = a[0], a[1] | a[2] << 8
             rate = stream_rate.get(sid) or 0
             length = blocks[blk] / rate if rate and blk < len(blocks) else None
-            fm[0].dac_stream(t, ("block", blk), length)
+            fm.dac_stream(t, ("block", blk), length)
         elif op == 0x93 and fm:                     # start stream: offset, length mode
             sid, off, mode, ln = a[0], struct.unpack_from("<I", a, 1)[0], a[5], struct.unpack_from("<I", a, 6)[0]
             rate = stream_rate.get(sid) or 0
             length = (ln / rate if (mode & 3) == 1 and rate else ln / 1000 if (mode & 3) == 2 else None)
-            fm[0].dac_stream(t, ("bank", off), length)
+            fm.dac_stream(t, ("bank", off), length)
         elif op == 0x94 and fm:
-            fm[0]._dac_end(t)
-    for y in fm:
-        y.tick(seconds)
-        y._dac_end(seconds)
+            fm._dac_end(t)
+    for c in chips:
+        if hasattr(c, "finish"):
+            c.finish(seconds)
     return notes.result(seconds)

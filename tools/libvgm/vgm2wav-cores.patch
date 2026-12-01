@@ -21,7 +21,7 @@ index c143f76..102110c 100644
  
      /* let's get some tags! just printing for now.
       * if we wanted to get *really* fancy we could add
-@@ -397,6 +402,71 @@ int main(int argc, const char *argv[]) {
+@@ -397,6 +402,75 @@ int main(int argc, const char *argv[]) {
      return 0;
  }
  
@@ -60,7 +60,8 @@ index c143f76..102110c 100644
 +        env += n;
 +        if (*env == ',') env++;
 +    }
-+    /* VGM2WAV_MUTE="SN76496.0=9,YM2612.0=64": channel mute mask per chip and instance */
++    /* VGM2WAV_MUTE="SN76496.0=9,YM2612.0=64,YM2203.0=1/4": channel mute mask per chip and
++       instance, and after a slash one for its linked device (the OPN chips' SSG) */
 +    env = getenv("VGM2WAV_MUTE");
 +    while (env && *env) {
 +        size_t n = strcspn(env, ",");
@@ -73,15 +74,18 @@ index c143f76..102110c 100644
 +                *dot = '\0';
 +                *eq = '\0';
 +                UINT8 inst = (UINT8)atoi(dot + 1);
-+                UINT32 mask = (UINT32)strtoul(eq + 1, NULL, 0);
++                char *rest;
++                UINT32 mask = (UINT32)strtoul(eq + 1, &rest, 0);
++                UINT32 mask2 = *rest == '/' ? (UINT32)strtoul(rest + 1, NULL, 0) : 0;
 +                for (size_t d = 0; d < sizeof(devs) / sizeof(devs[0]); d++) {
 +                    if (strcmp(item, devs[d].name)) continue;
 +                    PLR_DEV_OPTS devOpts;
 +                    UINT32 id = PLR_DEV_ID(devs[d].id, inst);
 +                    if (player->GetDeviceOptions(id, devOpts)) continue;
 +                    devOpts.muteOpts.chnMute[0] = mask;
++                    devOpts.muteOpts.chnMute[1] = mask2;
 +                    player->SetDeviceOptions(id, devOpts);
-+                    fprintf(stderr, "mute: %s #%u = 0x%X\n", devs[d].name, inst, mask);
++                    fprintf(stderr, "mute: %s #%u = 0x%X/0x%X\n", devs[d].name, inst, mask, mask2);
 +                }
 +            }
 +        }
