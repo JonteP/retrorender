@@ -87,7 +87,5 @@ class Engine:
     #  velocity 0-127, instrument, (pitch line)]], "instruments": [{"name", "source"}],
     #  "seconds"}; the optional line is [[s from the note's start, semitones from its
     #  key, level 0-127]] where pitch or level move inside the note (vibrato, slides, fades)
-    # analyse(path, track, seconds, raw=False); raw: no note finding where the engine
-    # has to guess notes (register logs), one bar per stretch a channel sounds.
     # Channels muted by the listener reach render() as track.extra["mute"] (channel ids).
     analyse = None
