@@ -133,7 +133,8 @@ def fnum(freq, block=4):
 f = fnum(440)
 patch = ym(0xB0, 0x07)                                   # algorithm 7: all four heard
 for slot in range(4):
-    patch += ym(0x30 + 4 * slot, 0x01) + ym(0x40 + 4 * slot, 0x7F if slot else 0x00) + ym(0x50 + 4 * slot, 0x1F)
+    patch += (ym(0x30 + 4 * slot, 0x01) + ym(0x40 + 4 * slot, 0x7F if slot else 0x00)
+              + ym(0x50 + 4 * slot, 0x1F) + ym(0x80 + 4 * slot, 0x0F))   # instant attack, fast release
 body = (patch + ym(0xA4, (4 << 3) | (f >> 8)) + ym(0xA0, f & 0xFF) + ym(0x28, 0xF0) + wait(22050)
         + ym(0x40, 16) + wait(22050)                     # the carrier 12 dB down
         + ym(0x28, 0x00) + ym(0x28, 0xF0) + wait(22050)   # key off and on at once: a new note
@@ -147,13 +148,33 @@ with tempfile.TemporaryDirectory() as tmp:
     d = analyse(f2, 3.0)
     assert [c["name"] for c in d["channels"]] == ["FM 1", "DAC"], d["channels"]
     fmn = [n for n in d["notes"] if n[0] == 0]
-    assert [(round(n[1], 2), round(n[2], 2), n[3]) for n in fmn] == [(0.0, 1.0, 69), (1.0, 0.5, 69)], fmn
+    # the second note lasts through its (fast) release after the key off
+    assert [(round(n[1], 2), round(n[2], 1), n[3]) for n in fmn] == [(0.0, 1.0, 69), (1.0, 0.5, 69)], fmn
     # the carrier's level: full, then 12 dB down (a quarter of the 48 dB range)
     assert [p[2] for p in fmn[0][6]] == [127, 95], fmn[0]
     assert d["instruments"][fmn[0][5]]["name"] == "FM patch 1 (alg 7)"
     dac = [n for n in d["notes"] if n[0] == 1]
     assert len(dac) == 1 and d["instruments"][dac[0][5]]["name"] == "Sample 1", dac
     assert 0.01 < dac[0][2] < 0.06, dac          # ~34 ms of bytes, then it stops
+
+# the envelope: a slow decay to the sustain level shows as the bar thinning while held,
+# a slow release as the note going on after the key off
+f = fnum(440)
+env = ym(0xB0, 0x07) + ym(0x40, 0x00) + ym(0x50, 0x1F) + ym(0x60, 0x0A) + ym(0x80, 0x84)
+for slot in (1, 2, 3):
+    env += ym(0x40 + 4 * slot, 0x7F)
+env += (ym(0xA4, (4 << 3) | (f >> 8)) + ym(0xA0, f & 0xFF) + ym(0x28, 0xF0) + wait(44100)
+        + ym(0x28, 0x00) + wait(44100) + b"\x66")
+with tempfile.TemporaryDirectory() as tmp:
+    f3 = Path(tmp) / "env.vgm"
+    f3.write_bytes(ymvgm(env))
+    (n,) = analyse(f3, 3.0)["notes"]
+    lv = [q[2] for q in n[6]]
+    assert lv[0] == 127 and lv == sorted(lv, reverse=True) and lv[-1] < 40, lv
+    # sustain level 8 = 24 dB down: the decay stops at half the bar
+    held = [q[2] for q in n[6] if q[0] < 1.0]
+    assert abs(held[-1] - round(127 * (1 - 24 / 48))) <= 3, held
+    assert 1.05 < n[2] < 2.0, n[2]                   # sounding on after the key off at 1 s
 
 assert mute_env(["YM2612.0.0", "YM2612.0.6"]) == "YM2612.0=65"
 print("ok: ym2612")

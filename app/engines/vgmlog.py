@@ -299,18 +299,28 @@ class YM2612:
     (8-bit samples, register 0x2A, on when 0x2B bit 7 is set).
     - A note is the chip's key on (register 0x28: channel, operators on).
     - Pitch: F-number and block (0xA4 latched, then 0xA0): f = fnum * clock / 144 / 2^(21-block).
-    - Level: the carriers' total level (0x40-0x4F, 0.75 dB steps), the loudest of them;
-      which operators are carriers depends on the channel's algorithm (0xB0). The
-      envelopes the chip runs by itself are not followed.
+    - Level: the carriers' envelopes plus their total level (0x40-0x4F), the loudest
+      carrier; which operators are carriers depends on the channel's algorithm (0xB0).
+      The envelopes (attack, decay, sustain, release, with key scaling) are run as the
+      chip runs them, in steps of EG_STEP; a note lasts through its release.
     - Instrument: the channel's patch (algorithm, feedback, the operators' settings and
       the modulators' levels), numbered as they appear.
     - DAC: a note per sample: a seek in the data bank (0xE0) or a DAC stream started
       (0x93/0x95), until the next one, the stream's end, or 25 ms without samples."""
 
+    EG_STEP = 1 / 120                   # how finely the envelopes are followed (s)
+    SILENT = 960                        # attenuation (of 1023, 0.094 dB steps) that is silence
+
     def __init__(self, notes: Notes, clock: int, inst: int):
         self.n, self.clock, self.inst = notes, clock or 7670453, inst
+        self.eg_rate = self.clock / 144 / 3            # envelope generator ticks per second
         self.reg = [bytearray(256), bytearray(256)]
         self.on = [False] * 6
+        # per channel and operator slot: [phase a/d/s/r/off, attenuation 0-1023]
+        self.eg = [[["off", 1023.0] for _ in range(4)] for _ in range(6)]
+        self.eg_t = [0.0] * 6
+        self.sounding = [False] * 6
+        self.last_vel = [-1] * 6
         self.patch = [""] * 6
         self.patches: dict = {}
         self.dac_on = False
@@ -332,12 +342,93 @@ class YM2612:
             return None
         return key_of(fnum * self.clock / 144.0 / (1 << (21 - block)))
 
+    def _kc(self, c: int) -> int:
+        """Key code (block and the top F-number bits), for the envelopes' key scaling."""
+        port, o = self._ch(c)
+        r = self.reg[port]
+        fnum = ((r[0xA4 + o] & 7) << 8) | r[0xA0 + o]
+        block = (r[0xA4 + o] >> 3) & 7
+        b10, b9, b8, b7 = (fnum >> 10) & 1, (fnum >> 9) & 1, (fnum >> 8) & 1, (fnum >> 7) & 1
+        n3 = (b10 & (b9 | b8 | b7)) | ((1 - b10) & b9 & b8 & b7)
+        return (block << 2) | (b10 << 1) | n3
+
+    def _speed(self, rate: int) -> float:
+        """Envelope steps per second at an effective rate 0-63: the chip updates every
+        2^(11 - rate/4) ticks by 1-1.75 steps, and by more at the top rates."""
+        if rate <= 0:
+            return 0.0
+        r4, frac = rate >> 2, (4 + (rate & 3)) / 4
+        return self.eg_rate * frac * (2.0 ** (r4 - 11))
+
+    def _rates(self, c: int, slot: int):
+        """Effective attack, decay, sustain and release rates, and the sustain level."""
+        port, o = self._ch(c)
+        r = self.reg[port]
+        i = 4 * slot + o
+        ks = r[0x50 + i] >> 6
+        kc = self._kc(c) >> (3 - ks)
+        eff = lambda v: min(63, 2 * v + kc) if v else 0          # noqa: E731
+        sl = r[0x80 + i] >> 4
+        return (eff(r[0x50 + i] & 0x1F), eff(r[0x60 + i] & 0x1F), eff(r[0x70 + i] & 0x1F),
+                eff(((r[0x80 + i] & 0x0F) << 1) | 1), 1023.0 if sl == 15 else sl * 32.0)
+
+    def _eg_run(self, c: int, dt: float):
+        for slot in range(4):
+            op = self.eg[c][slot]
+            if op[0] == "off":
+                continue
+            ar, d1r, d2r, rr, sl = self._rates(c, slot)
+            if op[0] == "a":
+                if ar >= 62:
+                    op[1] = 0.0
+                else:
+                    # attack: each update takes 1/16 of what is left per step
+                    op[1] *= math.exp(-self._speed(ar) / 16.0 * dt)
+                if op[1] < 1.0:
+                    op[0], op[1] = "d", 0.0
+            elif op[0] == "d":
+                op[1] += self._speed(d1r) * dt
+                if op[1] >= sl:
+                    op[0], op[1] = "s", sl
+            elif op[0] == "s":
+                op[1] = min(1023.0, op[1] + self._speed(d2r) * dt)
+            elif op[0] == "r":
+                op[1] += self._speed(rr) * dt
+                if op[1] >= 1023:
+                    op[0], op[1] = "off", 1023.0
+
     def _level(self, c: int) -> int:
+        """The loudest carrier: its envelope plus its total level, as a level 0-127."""
         port, o = self._ch(c)
         r = self.reg[port]
         alg = r[0xB0 + o] & 7
-        tls = [r[0x40 + 4 * slot + o] & 0x7F for slot in range(4) if SLOT_OP[slot] in CARRIERS[alg]]
-        return fm_level(min(tls) * 0.75) if tls else 0
+        att = [self.eg[c][slot][1] + (r[0x40 + 4 * slot + o] & 0x7F) * 8
+               for slot in range(4) if SLOT_OP[slot] in CARRIERS[alg]]
+        best = min(att) if att else 1023
+        return 0 if best >= self.SILENT else fm_level(best * 0.09375)
+
+    def _advance(self, c: int, t: float):
+        """Runs channel c's envelopes up to t, noting the level as it moves."""
+        while self.eg_t[c] < t - 1e-9:
+            step = min(self.EG_STEP, t - self.eg_t[c])
+            self._eg_run(c, step)
+            self.eg_t[c] += step
+            if self.sounding[c]:
+                self._emit(c, self.eg_t[c])
+        self.eg_t[c] = t
+
+    def _emit(self, c: int, t: float, strike: bool = False):
+        cid, name = self._cid(c)
+        vel = self._level(c)
+        if vel <= 0 and not self.on[c]:
+            if self.sounding[c]:
+                self.n.set(cid, name, t, None, 0, "", strike=False)
+            self.sounding[c] = False
+            self.last_vel[c] = -1
+            return
+        if strike or abs(vel - self.last_vel[c]) >= 2:
+            self.n.set(cid, name, t, self._key(c), max(1, vel), self.patch[c], strike=strike)
+            self.last_vel[c] = vel
 
     def _patch(self, c: int) -> str:
         port, o = self._ch(c)
@@ -359,13 +450,19 @@ class YM2612:
         return f"YM2612.{self.inst}.{c}", (f"FM {c + 1}" if c < 6 else "DAC") + suffix
 
     def _update(self, t: float, c: int, strike: bool = False):
-        cid, name = self._cid(c)
+        """The channel's pitch or level changed at t (a register write)."""
         if c == 5 and self.dac_on:
             return                                      # channel 6 is the DAC
-        if not self.on[c]:
-            self.n.set(cid, name, t, None, 0, "", strike=False)
-            return
-        self.n.set(cid, name, t, self._key(c), self._level(c), self.patch[c], strike=strike)
+        if self.sounding[c] or strike:
+            cid, name = self._cid(c)
+            if strike:
+                self.sounding[c] = True
+                self._emit(c, t, strike=True)
+            elif self._level(c) > 0 or self.on[c]:
+                self.n.set(cid, name, t, self._key(c), max(1, self._level(c)), self.patch[c])
+                self.last_vel[c] = self._level(c)
+            else:
+                self._emit(c, t)
 
     def write(self, t: float, port: int, a: int, v: int):
         self.reg[port][a] = v
@@ -374,11 +471,20 @@ class YM2612:
             c = c if c < 3 else c - 1 if c in (4, 5, 6) else None
             if c is None:
                 return
+            self._advance(c, t)
             was, now = self.on[c], bool(v & 0xF0)
             self.on[c] = now
             if now and not was:
                 self.patch[c] = self._patch(c)
-            self._update(t, c, strike=now and not was)
+                for op in self.eg[c]:
+                    op[0] = "a"                     # the attack starts from where it is
+                self._eg_run(c, 0.0)                # (the fastest attacks are instant)
+                self._update(t, c, strike=True)
+            elif was and not now:
+                for op in self.eg[c]:
+                    if op[0] != "off":
+                        op[0] = "r"
+                self._emit(c, t)
         elif port == 0 and a == 0x2B:
             self.dac_on = bool(v & 0x80)
             if not self.dac_on:
@@ -389,7 +495,8 @@ class YM2612:
             o = a & 3
             if o < 3:
                 c = o + 3 * port
-                if self.on[c]:
+                self._advance(c, t)
+                if self.sounding[c]:
                     self._update(t, c)
 
     # --- DAC ---
@@ -431,7 +538,14 @@ class YM2612:
         self.dac_last = t
 
     def tick(self, t: float):
-        """Ends a sample that stopped (stream length passed, or no bytes for a while)."""
+        """Moves the envelopes on (at most every EG_STEP) and ends a DAC sample that
+        stopped (stream length passed, or no bytes for a while)."""
+        for c in range(6):
+            if self.sounding[c] and t - self.eg_t[c] >= self.EG_STEP:
+                self._advance(c, t)
+            elif not self.sounding[c]:
+                self._eg_run(c, t - self.eg_t[c])
+                self.eg_t[c] = t
         if self.dac_key is not None:
             if self.dac_end_at is not None and t >= self.dac_end_at:
                 self._dac_end(self.dac_end_at)
