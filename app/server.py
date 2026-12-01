@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.30.5"
+VERSION = "0.30.6"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -207,8 +207,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- helpers --------------------------------------------------------
     def _q(self) -> dict:
-        multi = parse_qs(urlparse(self.path).query)
+        query = urlparse(self.path).query
+        multi = parse_qs(query)
         q = {k: v[-1] for k, v in multi.items()}
+        if "mute" not in q and "mute" in parse_qs(query, keep_blank_values=True):
+            q["mute"] = ""              # an empty mute list (all on) is not the game's default
         if self.command == "POST":
             n = int(self.headers.get("Content-Length") or 0)
             if n and "form-urlencoded" in (self.headers.get("Content-Type") or ""):
