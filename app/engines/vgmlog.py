@@ -62,9 +62,11 @@ def commands(d: bytes, seconds: float):
                 break
             pos, waited = loop, False
             continue
-        if op == 0x67:                                  # data block: (type, size) for the DAC
-            size = u32(pos + 3) & 0x7FFFFFFF
-            yield t / VGM_RATE, 0x67, (d[pos + 2] if pos + 2 < len(d) else 0, size)
+        if op == 0x67:                                  # data block: (type, size, where)
+            size = u32(pos + 3)
+            yield t / VGM_RATE, 0x67, (d[pos + 2] if pos + 2 < len(d) else 0, size & 0x7FFFFFFF,
+                                       pos + 7, bool(size & 0x80000000))
+            size &= 0x7FFFFFFF
             pos += 7 + size
             continue
         if 0x80 <= op <= 0x8F:                          # YM2612 DAC samples from the bank:
@@ -649,19 +651,104 @@ def _db_level(att_db: float) -> int:
     return fm_level(max(0.0, att_db))
 
 
+def adpcm_b_decode(data: bytes, limit: int):
+    """The first `limit` samples of delta-T ADPCM (YM2608 ADPCM, YM2610 ADPCM-B, Y8950):
+    4-bit codes, high nibble first, each a step up or down that grows or shrinks."""
+    out = []
+    acc, step = 0, 127
+    for byte in data:
+        for x in (byte >> 4, byte & 0x0F):
+            d = ((2 * (x & 7) + 1) * step) >> 3
+            acc = max(-32768, min(32767, acc - d if x & 8 else acc + d))
+            step = max(127, min(24576, (step * DELTA_SCALE[x & 7]) >> 6))
+            out.append(acc)
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
+DELTA_SCALE = (57, 57, 57, 57, 77, 102, 128, 153)
+
+
+def pitch_period(pcm) -> float | None:
+    """A sample's pitch period in samples (autocorrelation), or None if it has no clear
+    pitch (drums, noise). The attack is skipped; the first lag nearly as strong as the
+    best one is taken, so the octave below is not picked."""
+    import numpy as np
+    x = np.asarray(pcm, dtype=np.float64)
+    skip = min(len(x) // 10, 1000)
+    x = x[skip:skip + 4096]
+    n = len(x)
+    if n < 256:
+        return None
+    x = x - x.mean()
+    if not x.any():
+        return None
+    f = np.fft.rfft(x, 2 * n)
+    r = np.fft.irfft(f * np.conj(f))[:n]
+    r = r / r[0] * (n / (n - np.arange(n)))          # normalised, unbiased
+    hi = min(n // 2, 2000)
+    lag = 4
+    while lag < hi and r[lag] > 0:                   # past the first peak (lag 0)
+        lag += 1
+    if lag >= hi:
+        return None
+    seg = r[lag:hi]
+    best = seg.max()
+    if best < 0.6:
+        return None
+    k = lag + int(np.argmax(seg >= 0.9 * best))
+    while k + 1 < hi and r[k + 1] > r[k]:            # to the top of that peak
+        k += 1
+    a, b, c = r[k - 1], r[k], r[k + 1] if k + 1 < n else r[k]
+    den = a - 2 * b + c
+    return k + (0.5 * (a - c) / den if den else 0.0)
+
+
 class ADPCM:
     """The OPNA/OPNB delta-T ADPCM channel (YM2608's "ADPCM", YM2610's "ADPCM-B"): one
     sample voice played at a pitch. Registers from `base`: +0 control (bit 7 start, bit 4
     repeat, bit 0 reset), +1 control 2, +2/+3 start, +4/+5 end (address units), +9/+10
-    delta-N (rate = delta-N / 65536 * fs), +11 level (linear). A sample is a note; its
-    key is the rate (C4 = 16 kHz), so the same sample at another rate shows its pitch."""
+    delta-N (rate = delta-N / 65536 * fs), +11 level (linear). A sample is a note. Its key
+    is the sample's own pitch (found in the sample data the VGM carries, see pitch_period)
+    at the rate it plays at; for a sample without a clear pitch, or without its data,
+    the rate (C4 = 16 kHz)."""
 
     def __init__(self, shots: Shots, cid: str, name: str, fs: float, base: int, unit_shift):
         self.s, self.cid, self.name, self.fs, self.base = shots, cid, name, fs, base
         self.unit_shift = unit_shift        # int, or a function of control 2
         self.r = bytearray(16)
         self.samples: dict = {}
-        self.playing = False
+        self.periods: dict = {}             # (start, end) -> pitch period in samples, or None
+        self.rom = bytearray()
+        self.playing = None                 # (instrument, start) of the sounding sample
+
+    def load(self, start: int, data: bytes):
+        """Sample memory from a VGM data block."""
+        if len(self.rom) < start + len(data):
+            self.rom.extend(bytes(start + len(data) - len(self.rom)))
+        self.rom[start:start + len(data)] = data
+
+    def _span(self):
+        r = self.r
+        shift = self.unit_shift(r[1]) if callable(self.unit_shift) else self.unit_shift
+        start, end = r[2] | r[3] << 8, r[4] | r[5] << 8
+        return start << shift, (end + 1) << shift
+
+    def _key(self, rate: float) -> float:
+        if not rate:
+            return 60.0
+        span = self._span()
+        if span not in self.periods:
+            a, b = span
+            data = bytes(self.rom[a:min(b, len(self.rom))])
+            self.periods[span] = pitch_period(adpcm_b_decode(data, 6000)) if data else None
+        period = self.periods[span]
+        key = key_of(rate / period) if period else 60 + 12 * math.log2(rate / 16000)
+        return max(0.0, min(127.0, key))
+
+    def _rate(self) -> float:
+        return (self.r[9] | self.r[10] << 8) / 65536 * self.fs
 
     def write(self, t: float, a: int, v: int):
         a -= self.base
@@ -671,20 +758,22 @@ class ADPCM:
         r = self.r
         if a == 0:
             if v & 0x80 and not v & 0x01:
-                start, end = r[2] | r[3] << 8, r[4] | r[5] << 8
+                start = r[2] | r[3] << 8
                 if start not in self.samples:
                     self.samples[start] = len(self.samples)
-                rate = (r[9] | r[10] << 8) / 65536 * self.fs
-                shift = self.unit_shift(r[1]) if callable(self.unit_shift) else self.unit_shift
-                n = max(0, end - start + 1) << shift
-                length = None if v & 0x10 or not rate else 2 * n / rate
-                key = 60 + 12 * math.log2(rate / 16000) if rate else 60
-                self.s.hit(self.cid, self.name, t, max(0.0, min(127.0, key)), self._vel(),
-                           f"{self.name} sample {self.samples[start] + 1}", length)
-                self.playing = True
+                rate = self._rate()
+                a0, b0 = self._span()
+                length = None if v & 0x10 or not rate else 2 * (b0 - a0) / rate
+                inst = f"{self.name} sample {self.samples[start] + 1}"
+                self.s.hit(self.cid, self.name, t, self._key(rate), self._vel(), inst, length)
+                self.playing = inst
             elif self.playing:
                 self.s.stop(self.cid, t)
-                self.playing = False
+                self.playing = None
+        elif a in (9, 10, 11) and self.playing and self.cid in self.s.open:
+            # the pitch or level changed while it plays: the note goes on, moved
+            self.s.n.set(self.cid, self.name, t, self._key(self._rate()), max(1, self._vel()),
+                         self.playing, strike=False)
 
     def _vel(self) -> int:
         lv = self.r[11]
@@ -939,6 +1028,10 @@ CHIPS = (
 )
 
 
+# VGM data block types with the delta-T ADPCM's sample memory
+ROM_BLOCKS = {0x81: YM2608, 0x83: YM2610}
+
+
 def analyse(path: Path, seconds: float) -> dict | None:
     """Channels and notes for the chips we can read; None if the file has none of them."""
     d = read(path)
@@ -995,6 +1088,12 @@ def analyse(path: Path, seconds: float) -> dict | None:
             fm.dac_seek(t, struct.unpack_from("<I", a)[0])
         elif op == 0x67 and a[0] == 0x00:
             blocks.append(a[1])
+        elif op == 0x67 and a[0] in ROM_BLOCKS and a[1] >= 8:
+            cls, second = ROM_BLOCKS[a[0]], a[3]
+            for c in chips:
+                if type(c) is cls and c.inst == int(second) and hasattr(c, "adpcm"):
+                    start = struct.unpack_from("<I", d, a[2] + 4)[0]
+                    c.adpcm.load(start, d[a[2] + 8:a[2] + a[1]])
         elif op == 0x92 and fm:
             stream_rate[a[0]] = struct.unpack_from("<I", a, 1)[0]
         elif op == 0x95 and fm:                     # start stream: block id
