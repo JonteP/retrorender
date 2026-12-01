@@ -272,3 +272,45 @@ d = run({0x74: 1789772}, body)
 assert [(c["id"], c["name"]) for c in d["channels"]] == [("AY8910.0.1", "PSG B")], d["channels"]
 assert d["instruments"][d["notes"][0][5]]["name"] == "Noise" and d["notes"][0][4] == round(12 * 127 / 15)
 print("ok: yamaha")
+
+# ADPCM-B pitch from the sample data: a 440 Hz tone recorded at 16 kHz, played at 16 and
+# at 32 kHz, shows as A4 and A5; a noise sample falls back on the rate
+from engines.vgmlog import DELTA_SCALE, adpcm_b_decode   # noqa: E402
+
+
+def adpcm_b_encode(pcm):
+    out, acc, step, nib = bytearray(), 0, 127, []
+    for x in pcm:
+        diff = x - acc
+        code = min(7, int(abs(diff) * 4 / step))
+        code |= 8 if diff < 0 else 0
+        d = ((2 * (code & 7) + 1) * step) >> 3
+        acc = max(-32768, min(32767, acc - d if code & 8 else acc + d))
+        step = max(127, min(24576, (step * DELTA_SCALE[code & 7]) >> 6))
+        nib.append(code)
+    for i in range(0, len(nib) - 1, 2):
+        out.append(nib[i] << 4 | nib[i + 1])
+    return bytes(out)
+
+
+import math, random   # noqa: E401,E402
+random.seed(1)
+tone = adpcm_b_encode([round(8000 * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(8192)])
+noise = adpcm_b_encode([random.randint(-8000, 8000) for _ in range(8192)])
+assert abs(max(adpcm_b_decode(tone, 4000)) - 8000) < 800
+rom = tone + noise                                       # 16 + 16 units of 256 bytes
+blk = bytes([0x67, 0x66, 0x83]) + struct.pack("<III", 8 + len(rom), len(rom), 0) + rom
+w0 = lambda a, v: bytes([0x58, a, v])                   # noqa: E731
+fs = 8000000 / 144
+
+
+def play(start, end, rate):
+    dn = round(rate / fs * 65536)
+    return (w0(0x12, start) + w0(0x13, 0) + w0(0x14, end) + w0(0x15, 0) + w0(0x19, dn & 0xFF)
+            + w0(0x1A, dn >> 8) + w0(0x1B, 0xFF) + w0(0x10, 0x80) + wait(4410))
+
+
+d = run({0x4C: 8000000}, blk + play(0, 15, 16000) + play(0, 15, 32000) + play(16, 31, 16000))
+keys = [round(n[3]) for n in d["notes"]]
+assert keys == [69, 81, 60], d["notes"]
+print("ok: adpcm pitch")
