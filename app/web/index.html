@@ -163,6 +163,8 @@
     background: var(--panel); border-top: 1px solid var(--line); display: flex; flex-direction: column;
     box-shadow: 0 -8px 24px rgba(0,0,0,.35); }
   .studio[hidden] { display: none; }
+  .studio .sgrip { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 2; }
+  .studio .sgrip:hover, .studio .sgrip.on { background: var(--accent); opacity: .35; }
   .studio .shead { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
   .studio .shead button { padding: 3px 10px; font-size: 12px; }
   .studio .seg { display: flex; }
@@ -170,6 +172,7 @@
   .studio .seg button:first-child { border-radius: 6px 0 0 6px; }
   .studio .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
   .studio .seg button.on { color: var(--accent); border-color: var(--accent); position: relative; }
+  .studio .seg button:not(:first-child):not(:last-child) { border-radius: 0; margin-left: -1px; min-width: 44px; }
   .studio .sbody { flex: 1; overflow-y: auto; min-height: 0; }
   .studio .sgrid { display: grid; grid-template-columns: var(--chw, 230px) 1fr; min-height: 100%; }
   .studio .schans { position: relative; }
@@ -298,8 +301,10 @@
 <main id="view"><p class="muted">Loading…</p></main>
 
 <section class="studio" id="studio" hidden>
+  <div class="sgrip" id="sGrip" title="Drag to resize"></div>
   <div class="shead">
     <b>Studio</b><span class="muted" id="sInfo"></span><span style="flex:1"></span>
+    <div class="seg"><button id="sZoomOut" title="Show more time">−</button><button id="sSecs" title="Seconds shown (Ctrl/Alt + wheel zooms too)">8 s</button><button id="sZoomIn" title="Show less time">+</button></div>
     <div class="seg"><button id="sLanes" class="on">Lanes</button><button id="sRoll">Roll</button></div>
     <button id="sClose" title="Close">▼</button>
   </div>
@@ -550,13 +555,23 @@ function studioDraw() {
   $("#sGrid").style.display = "";
   const lanes = studio.view === "lanes";
   const avail = $("#sBody").clientHeight;
-  studio.laneH = lanes ? Math.max(30, Math.floor(avail / Math.max(1, d.channels.length))) : 30;
+  // lanes share the height; a hidden channel keeps only a thin row
+  const HID = 22, nh = d.channels.filter((c, i) => studio.hidden.has(i)).length;
+  const vis = d.channels.length - nh;
+  studio.laneH = lanes ? Math.max(30, Math.floor((avail - nh * HID) / Math.max(1, vis))) : 30;
+  let top = 0;
+  studio.lanes = d.channels.map((c, i) => {
+    const h = lanes && studio.hidden.has(i) ? HID : studio.laneH;
+    const r = { top, h };
+    top += h;
+    return r;
+  });
   list.innerHTML = d.channels.map((c, i) => {
     const insts = [...new Set(d.notes.filter((n) => n[0] === i).map((n) => n[5]))];
     const inst = insts.length ? d.instruments[insts[0]] : null;
     const label = inst ? `${inst.name}${insts.length > 1 ? ` +${insts.length - 1}` : ""}` : "";
     const tip = insts.map((k) => d.instruments[k].name + (d.instruments[k].source ? ` (${d.instruments[k].source})` : "")).join("\n");
-    return `<div class="sch ${studioMuted(c) ? "off" : ""}" data-i="${i}" style="height:${studio.laneH}px" title="${esc(tip)}">
+    return `<div class="sch ${studioMuted(c) ? "off" : ""}" data-i="${i}" style="height:${studio.lanes[i].h}px" title="${esc(tip)}">
       <span class="sw" style="background:hsl(${hue(i)},65%,60%)"></span>
       <span class="nm">${esc(c.name)} <small>${esc(label)}</small></span>
       <span class="lvl"><i></i></span>
@@ -572,7 +587,8 @@ function studioDraw() {
     };
   });
   const cv = $("#sCanvas");
-  cv.style.height = (lanes ? studio.laneH * d.channels.length : Math.max(avail, 200)) + "px";
+  cv.style.height = (lanes ? top : Math.max(avail, 200)) + "px";
+  $("#sSecs").textContent = `${studio.secs < 10 ? studio.secs.toFixed(1) : Math.round(studio.secs)} s`;
   if (!studio.raf) studio.raf = requestAnimationFrame(studioFrame);
 }
 async function studioToggleMute(i) {
@@ -606,13 +622,13 @@ function studioFrame() {
   g.clearRect(0, 0, W, H);
   const pos = playPos(), pps = W / studio.secs, px = W * 0.25;
   const t0 = pos - px / pps, t1 = pos + (W - px) / pps;
-  const lanes = studio.view === "lanes", n = d.channels.length, lh = studio.laneH;
+  const lanes = studio.view === "lanes", n = d.channels.length, L = studio.lanes || [];
   // key ranges: per lane, or one for the roll
   if (!d._rng) {
     d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0];
     for (const x of d.notes) {
       let lo = x[3], hi = x[3];
-      if (x[6]) for (const [, o] of x[6]) { lo = Math.min(lo, Math.floor(x[3] + o)); hi = Math.max(hi, Math.ceil(x[3] + o)); }
+      if (x[6]) for (const p of x[6]) { lo = Math.min(lo, Math.floor(x[3] + p[1])); hi = Math.max(hi, Math.ceil(x[3] + p[1])); }
       const r = d._rng[x[0]]; r[0] = Math.min(r[0], lo); r[1] = Math.max(r[1], hi);
       d._all[0] = Math.min(d._all[0], lo); d._all[1] = Math.max(d._all[1], hi);
     }
@@ -620,7 +636,7 @@ function studioFrame() {
   const css = getComputedStyle(document.body);
   g.strokeStyle = css.getPropertyValue("--line") || "#333";
   g.lineWidth = 1;
-  if (lanes) for (let i = 1; i < n; i++) { g.beginPath(); g.moveTo(0, i * lh + .5); g.lineTo(W, i * lh + .5); g.stroke(); }
+  if (lanes) for (let i = 1; i < n; i++) { g.beginPath(); g.moveTo(0, L[i].top + .5); g.lineTo(W, L[i].top + .5); g.stroke(); }
   else {
     const [lo, hi] = d._all, kh = H / Math.max(1, hi - lo + 1);
     g.fillStyle = "rgba(255,255,255,.03)";
@@ -630,29 +646,38 @@ function studioFrame() {
   for (const x of d.notes) {
     const [c, st, len, key, vel, inst, line] = x;
     if (st > t1 || st + len < t0 || studio.hidden.has(c)) continue;
-    // y of a (fractional) key, and the bar height
+    // y of a (fractional) key, and the full bar height
     let yOf, h;
     if (lanes) {
-      const [lo, hi] = d._rng[c], span = Math.max(1, hi - lo + 1), pad = 3;
-      h = Math.max(2, Math.min(8, (lh - 2 * pad) / span));
-      yOf = (k) => c * lh + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
+      const { top, h: lh } = L[c], [lo, hi] = d._rng[c], span = Math.max(1, hi - lo + 1), pad = 3;
+      h = Math.max(3, Math.min(12, (lh - 2 * pad) / span));
+      yOf = (k) => top + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
     } else {
       const [lo, hi] = d._all; h = H / Math.max(1, hi - lo + 1);
       yOf = (k) => H - (k - lo + 1) * h;
     }
     const x0 = px + (st - pos) * pps, x1 = x0 + Math.max(2, len * pps - 1);
     const active = st <= pos && pos < st + len;
-    if (active) level[c] = Math.max(level[c], vel);
     const muted = studioMuted(d.channels[c]);
-    // colour of the channel; instruments as shades of it
+    // colour of the channel, instruments as shades; the thickness is the level
     const light = (active ? 72 : 58) - (inst % 3) * 9;
-    g.fillStyle = `hsla(${hue(c)},65%,${light}%,${muted ? 0.18 : 0.35 + 0.65 * vel / 127})`;
-    if (!line) { g.fillRect(x0, yOf(key), x1 - x0, h); continue; }
-    // the pitch as it moves: the bar follows it, step by step
+    g.fillStyle = `hsla(${hue(c)},65%,${light}%,${muted ? 0.18 : 0.9})`;
+    const bar = (xa, xb, k, lev) => {
+      const th = Math.max(1.5, h * (0.25 + 0.75 * lev / 127));
+      g.fillRect(xa, yOf(k) + (h - th) / 2, Math.max(1, xb - xa), th);
+    };
+    if (!line) {
+      bar(x0, x1, key, vel);
+      if (active) level[c] = Math.max(level[c], vel);
+      continue;
+    }
+    // pitch and level as they move: the bar follows them, step by step
     for (let i = 0; i < line.length; i++) {
       const a = x0 + line[i][0] * pps, b = i + 1 < line.length ? x0 + line[i + 1][0] * pps : x1;
+      const lev = line[i][2] ?? vel;
+      if (active && a <= px && px < b) level[c] = Math.max(level[c], lev);
       if (b < 0 || a > W) continue;
-      g.fillRect(a, yOf(key + line[i][1]), Math.max(1, b - a), h);
+      bar(a, b, key + line[i][1], lev);
     }
   }
   g.fillStyle = css.getPropertyValue("--accent") || "#f5b942";
@@ -690,11 +715,39 @@ $("#pStudio").onclick = () => studioOpen($("#studio").hidden);
 $("#sClose").onclick = () => studioOpen(false);
 $("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioDraw(); };
 $("#sRoll").onclick = () => { studio.view = "roll"; $("#sRoll").classList.add("on"); $("#sLanes").classList.remove("on"); studioDraw(); };
+// time zoom: buttons, or Ctrl/Alt + wheel over the notes; remembered
+const studioZoom = (f) => {
+  studio.secs = Math.max(1, Math.min(60, studio.secs * f));
+  store.set("studio:secs", studio.secs);
+  $("#sSecs").textContent = `${studio.secs < 10 ? studio.secs.toFixed(1) : Math.round(studio.secs)} s`;
+};
+studio.secs = store.get("studio:secs", 8);
+$("#sZoomIn").onclick = () => studioZoom(1 / 1.5);
+$("#sZoomOut").onclick = () => studioZoom(1.5);
+$("#sSecs").onclick = () => studioZoom(8 / studio.secs);
 $("#sCanvas").addEventListener("wheel", (e) => {
   if (!e.ctrlKey && !e.altKey) return;
   e.preventDefault();
-  studio.secs = Math.max(2, Math.min(40, studio.secs * (e.deltaY > 0 ? 1.15 : 1 / 1.15)));
+  studioZoom(e.deltaY > 0 ? 1.15 : 1 / 1.15);
 }, { passive: false });
+// panel height: drag its top edge; remembered
+(() => {
+  const grip = $("#sGrip"), panel = $("#studio");
+  const set = (h) => { panel.style.height = Math.round(Math.max(140, Math.min(h, window.innerHeight - 120))) + "px"; };
+  const saved = store.get("studio:h", 0);
+  if (saved) set(saved);
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); grip.setPointerCapture(e.pointerId); grip.classList.add("on");
+    const y0 = e.clientY, h0 = panel.getBoundingClientRect().height;
+    const move = (ev) => { set(h0 + y0 - ev.clientY); studioDraw(); };
+    const up = () => {
+      grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.classList.remove("on");
+      store.set("studio:h", panel.getBoundingClientRect().height);
+    };
+    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
+  });
+  grip.ondblclick = () => { panel.style.removeProperty("height"); store.set("studio:h", 0); studioDraw(); };
+})();
 window.addEventListener("resize", () => { if (!$("#studio").hidden) { $("#studio").style.bottom = $(".player").offsetHeight + "px"; studioDraw(); } });
 
 // this browser

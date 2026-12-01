@@ -183,21 +183,21 @@ class Notes:
                     cur[8] = True
             if joined:
                 cur[2], cur[7] = t1, vel
-                cur[9].append((t0, key))
+                cur[9].append((t0, key, vel))
                 continue
-            cur = [ch, t0, t1, int(round(key)), vel, inst, key, vel, False, [(t0, key)]]
+            cur = [ch, t0, t1, int(round(key)), vel, inst, key, vel, False, [(t0, key, vel)]]
             out.append(cur)
         res = []
         for n in out:
             r = [n[0], round(n[1], 4), max(0.01, round(n[2] - n[1], 4)), n[3], n[4], n[5]]
-            # how the pitch moved inside the note: [[seconds from the start, semitones
-            # from the note's key]], only where it moves (vibrato, slides, small steps)
+            # how the note moved inside: [[seconds from the start, semitones from the
+            # note's key, level 0-127]], only where something moves (vibrato, slides, fades)
             line, last = [], None
-            for t, k in n[9]:
-                off = round(k - n[3], 2)
-                if off != last:
-                    line.append([round(t - n[1], 4), off])
-                    last = off
+            for t, k, v in n[9]:
+                pt = (round(k - n[3], 2), v)
+                if pt != last:
+                    line.append([round(t - n[1], 4), pt[0], pt[1]])
+                    last = pt
             if len(line) > 1 or (line and abs(line[0][1]) >= 0.05):
                 r.append(line)
             res.append(r)
