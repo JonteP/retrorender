@@ -160,10 +160,18 @@ class Notes:
     def _segments(self, st, seconds):
         """[(start, end, key, vel, inst)] of the sounding states, merged where nothing
         changed, short glitches dropped."""
-        segs = []
+        segs, carry = [], False
         for i, (t, key, vel, inst, strike) in enumerate(st):
             end = st[i + 1][0] if i + 1 < len(st) else seconds
-            if key is None or end - t <= 0.001:
+            if end - t <= 0.001:
+                # a glitch (registers half-written): the sound before it goes on through
+                # it; a key on in it counts for what follows
+                if segs and abs(segs[-1][1] - t) < 1e-9:
+                    segs[-1][1] = end
+                carry = carry or strike
+                continue
+            strike, carry = strike or carry, False
+            if key is None:
                 continue
             if (segs and segs[-1][1] == t and segs[-1][2] == key and segs[-1][3] == vel
                     and segs[-1][4] == inst and not strike):

@@ -314,3 +314,12 @@ d = run({0x4C: 8000000}, blk + play(0, 15, 16000) + play(0, 15, 32000) + play(16
 keys = [round(n[3]) for n in d["notes"]]
 assert keys == [69, 81, 60], d["notes"]
 print("ok: adpcm pitch")
+
+# a state of under a millisecond (period written in two halves) does not split a held
+# note: the sound before it goes on through it
+ay = lambda a, v: bytes([0xA0, a, v])                   # noqa: E731
+body = (ay(0x07, 0x3E) + ay(0x00, 0xFE) + ay(0x01, 0x00) + ay(0x08, 0x0C) + wait(22050)
+        + ay(0x00, 0x00) + wait(20) + ay(0x00, 0xFE) + wait(22050) + ay(0x08, 0x00) + wait(100))
+d = run({0x74: 1789772}, body)
+assert len(d["notes"]) == 1 and abs(d["notes"][0][2] - 1.0) < 0.01, d["notes"]
+print("ok: glitch")
