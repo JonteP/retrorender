@@ -110,7 +110,8 @@ class Notes:
     REATTACK = 16                   # level steps up (0-127) that count as a new note
     ATTACK_S = 0.06                 # ... except while a note is still rising (its attack)
 
-    def __init__(self):
+    def __init__(self, raw: bool = False):
+        self.raw = raw                  # no note finding: one bar per sounding stretch
         self.channels: list[dict] = []
         self.index: dict[str, int] = {}
         self.insts: list[dict] = []
@@ -176,8 +177,8 @@ class Notes:
         out, cur = [], None     # cur = [ch, start, end, key, vel, inst, centre, last vel, swings]
         for i, (t0, t1, key, vel, inst) in enumerate(segs):
             joined = (cur is not None and abs(t0 - cur[2]) < 1e-6 and inst == cur[5]
-                      and (vel <= cur[7] + self.REATTACK or t0 - cur[1] < self.ATTACK_S))
-            if joined and abs(key - cur[6]) >= 0.5:
+                      and (self.raw or vel <= cur[7] + self.REATTACK or t0 - cur[1] < self.ATTACK_S))
+            if joined and not self.raw and abs(key - cur[6]) >= 0.5:
                 joined = abs(key - cur[6]) <= self.MOD_DEPTH and self._modulation(segs, i, cur[6], cur[8])
                 if joined:
                     cur[8] = True
@@ -267,15 +268,16 @@ class SN76489:
                        "Periodic noise" if periodic else "White noise")
 
 
-def analyse(path: Path, seconds: float) -> dict | None:
-    """Channels and notes for the chips we can read; None if the file has none of them."""
+def analyse(path: Path, seconds: float, raw: bool = False) -> dict | None:
+    """Channels and notes for the chips we can read; None if the file has none of them.
+    raw: no note finding, a bar per stretch the channel sounds (pitch and level in its line)."""
     d = read(path)
     if d[:4] != b"Vgm ":
         return None
     sn_clock = struct.unpack_from("<I", d, 0x0C)[0]
     if not sn_clock & 0x3FFFFFFF:
         return None
-    notes = Notes()
+    notes = Notes(raw)
     psg = [SN76489(notes, sn_clock & 0x3FFFFFFF, 0)]
     if sn_clock & 0x40000000:                         # two chips
         psg.append(SN76489(notes, sn_clock & 0x3FFFFFFF, 1))

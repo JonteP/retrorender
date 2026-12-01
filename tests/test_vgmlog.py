@@ -93,6 +93,9 @@ with tempfile.TemporaryDirectory() as tmp:
     f = Path(tmp) / "r.vgm"
     f.write_bytes(vgm(run))
     assert [n[3] for n in analyse(f, 2.0)["notes"]] == [60, 62, 64, 67], analyse(f, 2.0)["notes"]
+    # raw: one bar for the whole stretch, the steps in its line
+    (bar,) = analyse(f, 2.0, raw=True)["notes"]
+    assert bar[3] == 60 and [round(p[1]) for p in bar[6]] == [0, 2, 4, 7], bar
 
 # a driver's attack: the level rises in steps over three frames, then a real re-strike
 att = b""
