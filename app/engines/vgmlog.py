@@ -183,10 +183,25 @@ class Notes:
                     cur[8] = True
             if joined:
                 cur[2], cur[7] = t1, vel
+                cur[9].append((t0, key))
                 continue
-            cur = [ch, t0, t1, int(round(key)), vel, inst, key, vel, False]
+            cur = [ch, t0, t1, int(round(key)), vel, inst, key, vel, False, [(t0, key)]]
             out.append(cur)
-        return [[n[0], round(n[1], 4), max(0.01, round(n[2] - n[1], 4)), n[3], n[4], n[5]] for n in out]
+        res = []
+        for n in out:
+            r = [n[0], round(n[1], 4), max(0.01, round(n[2] - n[1], 4)), n[3], n[4], n[5]]
+            # how the pitch moved inside the note: [[seconds from the start, semitones
+            # from the note's key]], only where it moves (vibrato, slides, small steps)
+            line, last = [], None
+            for t, k in n[9]:
+                off = round(k - n[3], 2)
+                if off != last:
+                    line.append([round(t - n[1], 4), off])
+                    last = off
+            if len(line) > 1 or (line and abs(line[0][1]) >= 0.05):
+                r.append(line)
+            res.append(r)
+        return res
 
     def result(self, seconds: float) -> dict:
         order = sorted(range(len(self.channels)), key=lambda i: self.channels[i]["id"])
