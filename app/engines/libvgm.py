@@ -26,16 +26,21 @@ DEFAULT_CORES = "YM2612=NUKE,YM2151=NUKE,YM2413=NUKE,YM3812=NUKE,YMF262=NUKE"
 
 def mute_env(ids) -> str:
     """Studio channel ids ("SN76496.0.2": chip, instance, channel) -> our vgm2wav's
-    VGM2WAV_MUTE ("SN76496.0=4"), one bit mask per chip."""
+    VGM2WAV_MUTE ("SN76496.0=4"), one bit mask per chip. Channels of a chip's linked
+    SSG ("YM2203.0.S1") go in a second mask after a slash ("YM2203.0=0/2")."""
     masks: dict = {}
     for cid in ids or []:
         try:
             chip, inst, ch = str(cid).rsplit(".", 2)
             k = f"{chip}.{int(inst)}"
-            masks[k] = masks.get(k, 0) | (1 << int(ch))
+            m = masks.setdefault(k, [0, 0])
+            if ch[:1] == "S":
+                m[1] |= 1 << int(ch[1:])
+            else:
+                m[0] |= 1 << int(ch)
         except ValueError:
             continue
-    return ",".join(f"{k}={v}" for k, v in masks.items())
+    return ",".join(f"{k}={a}/{b}" if b else f"{k}={a}" for k, (a, b) in masks.items())
 
 
 class LibvgmEngine(Engine):

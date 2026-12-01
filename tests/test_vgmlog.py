@@ -178,3 +178,97 @@ with tempfile.TemporaryDirectory() as tmp:
 
 assert mute_env(["YM2612.0.0", "YM2612.0.6"]) == "YM2612.0=65"
 print("ok: ym2612")
+
+# --- other Yamaha chips: OPN (YM2203/2608/2610), OPM (YM2151) and the AY PSG ---
+
+
+def vgm171(clocks: dict, body: bytes) -> bytes:
+    h = bytearray(0x100)
+    h[0:4] = b"Vgm "
+    struct.pack_into("<II", h, 4, 0xFC + len(body), 0x171)
+    for off, clk in clocks.items():
+        struct.pack_into("<I", h, off, clk)
+    struct.pack_into("<I", h, 0x34, 0x100 - 0x34)
+    return bytes(h) + body + b"\x66"
+
+
+def run(clocks, body, secs=3.0):
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "x.vgm"
+        p.write_bytes(vgm171(clocks, body))
+        return analyse(p, secs)
+
+
+def opn_voice(cmd, c=0, port=0):
+    """an instant, all-carrier patch on channel c, keyed at A4"""
+    w = lambda a, v: bytes([cmd + port, a, v])          # noqa: E731
+    b = w(0xB0 + c, 0x07)
+    for slot in range(4):
+        b += w(0x40 + 4 * slot + c, 0x00 if slot == 0 else 0x7F) + w(0x50 + 4 * slot + c, 0x1F) + w(0x80 + 4 * slot + c, 0x0F)
+    return b
+
+
+# YM2203 at 3.9936 MHz: fs = clock / 72; and its SSG (clock / 2) on channel A
+clk = 3993600
+fn = round(440 * 72 * (1 << (21 - 4)) / clk)
+w = lambda a, v: bytes([0x55, a, v])                    # noqa: E731
+p = 1993600 // (16 * 220)                                # SSG period for ~A3 (clock / 2)
+body = (opn_voice(0x55) + w(0xA4, (4 << 3) | (fn >> 8)) + w(0xA0, fn & 0xFF) + w(0x28, 0xF0)
+        + w(0x00, p & 0xFF) + w(0x01, p >> 8) + w(0x07, 0x3E) + w(0x08, 0x0F)
+        + wait(44100) + w(0x28, 0x00) + w(0x08, 0x00) + wait(4410))
+d = run({0x44: clk}, body)
+assert [(c["id"], c["name"]) for c in d["channels"]] == [("YM2203.0.0", "FM 1"), ("YM2203.0.S0", "SSG A")], d["channels"]
+fmn, ssg = [n for n in d["notes"] if n[0] == 0], [n for n in d["notes"] if n[0] == 1]
+assert len(fmn) == 1 and fmn[0][3] == 69 and fmn[0][4] == 127, fmn
+assert len(ssg) == 1 and ssg[0][3] == 57 and abs(ssg[0][2] - 1.0) < 0.01, ssg
+assert mute_env(["YM2203.0.0", "YM2203.0.S0", "YM2203.0.S2"]) == "YM2203.0=1/5"
+
+# YM2608: FM channel 4 (port 1), a rhythm hit (bass drum), an ADPCM sample
+clk = 7987200
+fn = round(440 * 144 * (1 << (21 - 4)) / clk)
+w0 = lambda a, v: bytes([0x56, a, v])                   # noqa: E731
+w1 = lambda a, v: bytes([0x57, a, v])                   # noqa: E731
+body = (opn_voice(0x56, 0, 1) + w1(0xA4, (4 << 3) | (fn >> 8)) + w1(0xA0, fn & 0xFF) + w0(0x28, 0xF4)
+        + w0(0x11, 0x3F) + w0(0x18, 0x1F) + w0(0x10, 0x01)
+        + w1(0x01, 0x02) + w1(0x02, 0) + w1(0x03, 0) + w1(0x04, 0xFF) + w1(0x05, 0)
+        + w1(0x09, 0xBA) + w1(0x0A, 0x49) + w1(0x0B, 0xFF) + w1(0x00, 0xA0)
+        + wait(44100) + w0(0x28, 0x04) + wait(4410))
+d = run({0x48: clk}, body)
+ids = [c["id"] for c in d["channels"]]
+assert ids == ["YM2608.0.12", "YM2608.0.3", "YM2608.0.6"], ids
+by = {c["id"]: [n for n in d["notes"] if n[0] == i] for i, c in enumerate(d["channels"])}
+assert by["YM2608.0.3"][0][3] == 69, by
+(bd,) = by["YM2608.0.6"]
+assert bd[3] == 36 and bd[4] == 127 and abs(bd[2] - 0.3) < 0.01, bd
+assert d["instruments"][bd[5]]["name"] == "Bass drum"
+(pcm,) = by["YM2608.0.12"]                     # 256 x 32 bytes, 2 samples a byte, ~16 kHz
+assert abs(pcm[3] - 60) < 0.1 and abs(pcm[2] - 256 * 32 * 2 / (0x49BA / 65536 * clk / 144)) < 0.01, pcm
+
+# YM2610: an ADPCM-A sample (16 x 256 bytes at 18.5 kHz), then a key off
+clk = 8000000
+w1 = lambda a, v: bytes([0x59, a, v])                   # noqa: E731
+body = (w1(0x01, 0x3F) + w1(0x08, 0x1F) + w1(0x10, 0x00) + w1(0x18, 0x01) + w1(0x20, 0x0F) + w1(0x28, 0x01)
+        + w1(0x00, 0x01) + wait(44100) + w1(0x10, 0x00) + w1(0x00, 0x01) + wait(2205) + w1(0x00, 0x81) + wait(4410))
+d = run({0x4C: clk}, body)
+a = d["notes"]
+assert [c["name"] for c in d["channels"]] == ["ADPCM-A 1"], d["channels"]
+assert len(a) == 2 and a[0][3] == a[1][3] == 36 and abs(a[0][2] - 16 * 512 / (clk / 432)) < 0.01, a
+assert abs(a[1][2] - 0.05) < 0.01, a          # cut by the key off
+
+# YM2151: key code A4 (octave 4, note 10), algorithm 7, key on all operators
+w = lambda a, v: bytes([0x54, a, v])                    # noqa: E731
+body = w(0x20, 0xC7) + w(0x28, 0x4A)
+for slot in range(4):
+    body += w(0x60 + 8 * slot, 0x00 if slot == 0 else 0x7F) + w(0x80 + 8 * slot, 0x1F) + w(0xE0 + 8 * slot, 0x0F)
+body += w(0x08, 0x78) + wait(22050) + w(0x30, 0x80) + wait(22050) + w(0x08, 0x00) + wait(4410)
+d = run({0x30: 3579545}, body)
+(n,) = d["notes"]
+assert d["channels"][0]["id"] == "YM2151.0.0" and n[3] == 69 and n[4] == 127, n
+assert [p[1] for p in n[6]][-1] == 0.5, n          # key fraction 32/64: half a semitone up
+
+# AY8910 (YM2149 with pin 26 low halves the clock): noise only on channel B
+body = bytes([0xA0, 0x07, 0x2F, 0xA0, 0x06, 0x10, 0xA0, 0x09, 0x0C]) + wait(22050)
+d = run({0x74: 1789772}, body)
+assert [(c["id"], c["name"]) for c in d["channels"]] == [("AY8910.0.1", "PSG B")], d["channels"]
+assert d["instruments"][d["notes"][0][5]]["name"] == "Noise" and d["notes"][0][4] == round(12 * 127 / 15)
+print("ok: yamaha")
