@@ -297,7 +297,8 @@ class JAudioEngine(Engine):
         m = (track.extra or {}).get("mute")
         return tuple(m) if m is not None else self._held_mute(path, track.index)
 
-    def analyse(self, path: Path, track: TrackInfo, seconds: float) -> dict:
+    def analyse(self, path: Path, track: TrackInfo, seconds: float, raw: bool = False) -> dict:
+        # raw makes no difference: the sequencer's notes are the notes
         from .render import notes
         banks, version = self._banks(path)
         data = next((d for i, _, d in self._sequences(path) if i == track.index), None)

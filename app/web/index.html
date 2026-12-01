@@ -305,6 +305,7 @@
   <div class="shead">
     <b>Studio</b><span class="muted" id="sInfo"></span><span style="flex:1"></span>
     <div class="seg"><button id="sZoomOut" title="Show more time">−</button><button id="sSecs" title="Seconds shown (Ctrl/Alt + wheel zooms too)">8 s</button><button id="sZoomIn" title="Show less time">+</button></div>
+    <div class="seg"><button id="sNotes" class="on" title="Notes as found in the music">Notes</button><button id="sRaw" title="What the chip does, unsplit">Raw</button></div>
     <div class="seg"><button id="sLanes" class="on">Lanes</button><button id="sRoll">Roll</button></div>
     <button id="sClose" title="Close">▼</button>
   </div>
@@ -344,7 +345,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 // studio view state (used by the player from the start)
 const studioMute = {};          // song id -> [muted channel ids]; absent = the game's defaults
-const studio = { data: null, song: null, view: "lanes", hidden: new Set(), raf: 0, secs: 8, laneH: 34 };
+const studio = { data: null, song: null, view: "lanes", raw: false, hidden: new Set(), raf: 0, secs: 8, laneH: 34 };
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (s) => { s = Math.round(s || 0); const m = Math.floor(s / 60);
@@ -531,7 +532,7 @@ async function studioTrack(t) {
   studioDraw();
   if (!t) return;
   try {
-    const r = await fetch(`/studio?path=${encodeURIComponent(t.file)}&sub=${t.sub}`);
+    const r = await fetch(`/studio?path=${encodeURIComponent(t.file)}&sub=${t.sub}${studio.raw ? "&raw=1" : ""}`);
     const d = await r.json();
     if (studio.song !== t) return;
     if (!r.ok) throw new Error(d.error || r.statusText);
@@ -713,6 +714,13 @@ function studioOpen(on) {
 })();
 $("#pStudio").onclick = () => studioOpen($("#studio").hidden);
 $("#sClose").onclick = () => studioOpen(false);
+const studioRaw = (on) => {
+  studio.raw = on; $("#sRaw").classList.toggle("on", on); $("#sNotes").classList.toggle("on", !on);
+  const t = studio.song, hidden = studio.hidden;
+  studio.song = null; studioTrack(t).then(() => { studio.hidden = hidden; studioDraw(); });
+};
+$("#sNotes").onclick = () => studioRaw(false);
+$("#sRaw").onclick = () => studioRaw(true);
 $("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioDraw(); };
 $("#sRoll").onclick = () => { studio.view = "roll"; $("#sRoll").classList.add("on"); $("#sLanes").classList.remove("on"); studioDraw(); };
 // time zoom: buttons, or Ctrl/Alt + wheel over the notes; remembered
