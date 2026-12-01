@@ -68,6 +68,8 @@ class Session:
 
     def _start(self):
         s = self.song
+        if s.id != getattr(self, "mute_song", None):   # studio mutes last for one track
+            self.mutes, self.mute_song = {}, s.id
         fmt = self.mgr.pick_format(self.dev)
         start, self.seek_to = getattr(self, "seek_to", 0.0), 0.0
         url, meta = self.mgr.url_and_meta(s, self.dev, fmt, start,
