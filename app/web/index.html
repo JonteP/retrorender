@@ -775,6 +775,8 @@ function startLocal(start = 0) {
   const a = $("#audio"), t = queue[qi];
   if (!t) return;
   localOffset = start;
+  // studio mutes and hidden lanes last for one track
+  if (t.id !== playingId) for (const k of Object.keys(studioMute)) delete studioMute[k];
   const m = studioMute[t.id];
   a.src = t.render + (start ? `&start=${start.toFixed(1)}` : "")
     + (m ? `&mute=${encodeURIComponent(m.join(","))}` : ""); a.play().catch(() => {});
