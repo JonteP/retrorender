@@ -346,6 +346,8 @@ class FM:
         self.rates: list = [None] * n              # per channel: the operators' _rates, cached
         self.sounding = [False] * n
         self.last_vel = [-1] * n
+        self.last_key: list = [None] * n           # the pitch last noted per channel
+        self.off_key: list = [None] * n            # ... and when it was keyed off
         self.patch = [""] * n
         self.patches: dict = {}
 
@@ -439,8 +441,27 @@ class FM:
                 self._emit(c, self.eg_t[c])
         self.eg_t[c] = t
 
+    def _retuned(self, c: int, t: float) -> bool:
+        """Retuned in its release (a driver readying the next note, or parking the channel
+        at block 0, often in the key off's own write): what is left of the tail is not
+        this note, which ends there."""
+        if self.on[c] or self.key(c) == self.off_key[c]:
+            return False
+        cid, name = self.cid(c)
+        self.n.set(cid, name, t, None, 0, "", strike=False)
+        self.sounding[c], self.last_vel[c] = False, -1
+        return True
+
+    def _note(self, c, t, vel, strike=None):
+        cid, name = self.cid(c)
+        self.last_key[c] = self.key(c)
+        self.n.set(cid, name, t, self.last_key[c], max(1, vel), self.patch[c], strike=strike)
+        self.last_vel[c] = vel
+
     def _emit(self, c: int, t: float, strike: bool = False):
         if not (self.sounding[c] or strike):
+            return
+        if not strike and self._retuned(c, t):
             return
         cid, name = self.cid(c)
         vel = self._level(c)
@@ -451,8 +472,7 @@ class FM:
             self.last_vel[c] = -1
             return
         if strike or abs(vel - self.last_vel[c]) >= 2:
-            self.n.set(cid, name, t, self.key(c), max(1, vel), self.patch[c], strike=strike)
-            self.last_vel[c] = vel
+            self._note(c, t, vel, strike)
 
     def _patch(self, c: int) -> str:
         af = self.alg_fb(c)
@@ -485,6 +505,7 @@ class FM:
             self._eg_run(c, 0.0)                # (the fastest attacks are instant)
             self.update(t, c, strike=True)
         elif was and not now:
+            self.off_key[c] = self.last_key[c]
             for op in self.eg[c]:
                 if op[0] != "off":
                     op[0] = "r"
@@ -502,12 +523,13 @@ class FM:
             return
         if self.sounding[c] or strike:
             cid, name = self.cid(c)
+            if not strike and self._retuned(c, t):
+                return
             if strike:
                 self.sounding[c] = True
                 self._emit(c, t, strike=True)
             elif self._level(c) > 0 or self.on[c]:
-                self.n.set(cid, name, t, self.key(c), max(1, self._level(c)), self.patch[c])
-                self.last_vel[c] = self._level(c)
+                self._note(c, t, self._level(c))
             else:
                 self._emit(c, t)
 

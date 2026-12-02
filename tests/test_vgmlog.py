@@ -373,3 +373,18 @@ assert [c["id"] for c in d["channels"]] == ["YMF262.0.0"], d["channels"]
 (n,) = d["notes"]
 assert n[3] == 69 and n[4] == 127, n
 print("ok: opl")
+
+# a key off that also parks the channel at block 0 (Phantasy Star's driver), or a retune
+# during the release, ends the note there: the tail at the new pitch is not drawn
+clk = 3579545
+fn = round(440 * (1 << (19 - 4)) * 72 / clk)
+w = lambda a, v: bytes([0x51, a, v])                    # noqa: E731
+body = w(0x30, 0x10) + w(0x10, fn & 0xFF) + w(0x20, 0x10 | (4 << 1) | (fn >> 8)) + wait(22050) + w(0x20, 0x00) + wait(22050)
+d = run({0x10: clk}, body)
+(n,) = d["notes"]
+assert n[3] == 69 and abs(n[2] - 0.5) < 0.005 and all(abs(p[1]) < 0.1 for p in n[6]), n
+body = (w(0x30, 0x10) + w(0x10, fn & 0xFF) + w(0x20, 0x10 | (4 << 1) | (fn >> 8)) + wait(22050)
+        + w(0x20, (4 << 1) | (fn >> 8)) + wait(441) + w(0x10, 0x40) + wait(22050))
+(n,) = run({0x10: clk}, body)["notes"]
+assert abs(n[2] - 0.51) < 0.005 and all(abs(p[1]) < 0.1 for p in n[6]), n
+print("ok: retune in release")
