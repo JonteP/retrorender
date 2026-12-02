@@ -24,10 +24,12 @@ DEFAULT_ARGS = ["--loops={loops}", "--samplerate={rate}", "{in}", "-"]
 DEFAULT_CORES = "YM2612=NUKE,YM2151=NUKE,YM2413=NUKE,YM3812=NUKE,YMF262=NUKE"
 
 
-def mute_env(ids) -> str:
+def mute_env(ids, cores: str = "") -> str:
     """Studio channel ids ("SN76496.0.2": chip, instance, channel) -> our vgm2wav's
     VGM2WAV_MUTE ("SN76496.0=4"), one bit mask per chip. Channels of a chip's linked
-    SSG ("YM2203.0.S1") go in a second mask after a slash ("YM2203.0=0/2")."""
+    SSG ("YM2203.0.S1") go in a second mask after a slash ("YM2203.0=0/2"). An OPL's
+    rhythm sounds ("YM3812.0.R0"-"R4") sit after its channels: from bit 18 in the OPL3
+    cores (YMF262, and the YM3812 on Nuked OPL3), from bit 9 in the others."""
     masks: dict = {}
     for cid in ids or []:
         try:
@@ -36,6 +38,9 @@ def mute_env(ids) -> str:
             m = masks.setdefault(k, [0, 0])
             if ch[:1] == "S":
                 m[1] |= 1 << int(ch[1:])
+            elif ch[:1] == "R":
+                opl3 = chip == "YMF262" or (chip == "YM3812" and "YM3812=NUKE" in cores.upper())
+                m[0] |= 1 << ((18 if opl3 else 9) + int(ch[1:]))
             else:
                 m[0] |= 1 << int(ch)
         except ValueError:
@@ -103,7 +108,7 @@ class LibvgmEngine(Engine):
         args = [a.format(**{"in": str(path), "loops": loops, "rate": self.sample_rate})
                 for a in self.args]
         env = dict(os.environ, VGM2WAV_CORES=self.cores)
-        mute = mute_env((track.extra or {}).get("mute"))
+        mute = mute_env((track.extra or {}).get("mute"), self.cores)
         if mute:
             env["VGM2WAV_MUTE"] = mute
         p1 = subprocess.Popen([self.cli, *args], stdout=subprocess.PIPE,
