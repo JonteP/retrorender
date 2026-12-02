@@ -323,3 +323,53 @@ body = (ay(0x07, 0x3E) + ay(0x00, 0xFE) + ay(0x01, 0x00) + ay(0x08, 0x0C) + wait
 d = run({0x74: 1789772}, body)
 assert len(d["notes"]) == 1 and abs(d["notes"][0][2] - 1.0) < 0.01, d["notes"]
 print("ok: glitch")
+
+# --- the OPL family: YM2413 (OPLL), YM3812 (OPL2), YMF262 (OPL3) ---
+# YM2413: Piano (instrument 3) at A4 on channel 1, then the rhythm's bass drum
+clk = 3579545
+fn = round(440 * (1 << (19 - 4)) * 72 / clk)
+w = lambda a, v: bytes([0x51, a, v])                    # noqa: E731
+body = (w(0x30, 0x30) + w(0x10, fn & 0xFF) + w(0x20, 0x10 | (4 << 1) | (fn >> 8)) + wait(22050)
+        + w(0x20, (4 << 1) | (fn >> 8)) + w(0x36, 0x00) + w(0x0E, 0x30) + wait(44100))
+d = run({0x10: clk}, body)
+assert [(c["id"], c["name"]) for c in d["channels"]] == [("YM2413.0.0", "FM 1"), ("YM2413.0.9", "Rhythm")], d["channels"]
+(n,), (bd,) = [x for x in d["notes"] if x[0] == 0], [x for x in d["notes"] if x[0] == 1]
+assert n[3] == 69 and d["instruments"][n[5]]["name"] == "Piano", n
+lv = [p[2] for p in n[6]]
+assert max(lv) == 127 and lv.index(127) <= 2, lv  # the piano's attack: under 10 ms
+assert 2.0 < n[2] < 3.5, n                    # percussive: decays out over ~3 s
+assert bd[3] == 36 and d["instruments"][bd[5]]["name"] == "Bass drum" and bd[4] == 127, bd
+
+# YM3812: an additive (both carriers) voice, sustained, keyed for 1 s with a quick
+# release; then rhythm mode's hi-hat
+clk = 3579545
+fn = round(440 * (1 << (20 - 4)) * 72 / clk)
+w = lambda a, v: bytes([0x5A, a, v])                    # noqa: E731
+body = (w(0x20, 0x21) + w(0x23, 0x21) + w(0x40, 0x3F) + w(0x43, 0x00) + w(0x60, 0xF0) + w(0x63, 0xF0)
+        + w(0x80, 0x0F) + w(0x83, 0x0F) + w(0xC0, 0x00)
+        + w(0xA0, fn & 0xFF) + w(0xB0, 0x20 | (4 << 2) | (fn >> 8)) + wait(44100) + w(0xB0, (4 << 2) | (fn >> 8))
+        + w(0x51, 0x00) + w(0xBD, 0x21) + wait(22050))
+d = run({0x50: clk}, body)
+assert [c["id"] for c in d["channels"]] == ["YM3812.0.0", "YM3812.0.R4"], d["channels"]
+(n,) = [x for x in d["notes"] if x[0] == 0]
+assert n[3] == 69 and n[4] == 127 and 1.0 < n[2] < 1.1, n
+assert d["instruments"][[x for x in d["notes"] if x[0] == 1][0][5]]["name"] == "Hi-hat"
+assert mute_env(["YM3812.0.1", "YM3812.0.R0"], "YM3812=NUKE") == f"YM3812.0={2 | 1 << 18}"
+assert mute_env(["YM3812.0.R4"], "") == f"YM3812.0={1 << 13}"
+assert mute_env(["YMF262.0.17", "YMF262.0.R1"]) == f"YMF262.0={1 << 17 | 1 << 19}"
+
+# YMF262: a four-operator voice on channels 1+4 (FM-FM: only operator 4 sounds), keyed
+# on channel 1; channel 4's own key on does nothing
+clk = 14318180
+w0 = lambda a, v: bytes([0x5E, a, v])                   # noqa: E731
+w1 = lambda a, v: bytes([0x5F, a, v])                   # noqa: E731
+body = w1(0x05, 0x01) + w1(0x04, 0x01)
+for o in (0x00, 0x03, 0x08, 0x0B):                      # ch 1 ops 1, 2; ch 4 ops 3, 4
+    body += w0(0x20 + o, 0x21) + w0(0x40 + o, 0x3F if o != 0x0B else 0x00) + w0(0x60 + o, 0xF0) + w0(0x80 + o, 0x0F)
+body += (w0(0xA0, fn & 0xFF) + w0(0xB0, 0x20 | (4 << 2) | (fn >> 8)) + w0(0xB3, 0x20 | (4 << 2) | (fn >> 8))
+         + wait(44100) + w0(0xB0, 0x10))
+d = run({0x5C: clk}, body)
+assert [c["id"] for c in d["channels"]] == ["YMF262.0.0"], d["channels"]
+(n,) = d["notes"]
+assert n[3] == 69 and n[4] == 127, n
+print("ok: opl")

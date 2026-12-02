@@ -4,11 +4,13 @@ A VGM is a log of writes to the sound chips with waits between them, so the musi
 be read straight from the file: walk the commands (following the loop), keep each chip's
 registers, and turn them into notes per channel. One decoder per chip family: the
 SN76489 PSG, the AY-3-8910/YM2149 PSG, Yamaha's OPN family (YM2612; YM2203, YM2608 and
-YM2610 with their SSG, rhythm and ADPCM parts) and OPM (YM2151).
+YM2610 with their SSG, rhythm and ADPCM parts), OPM (YM2151) and the OPL family (YM2413,
+YM3526, YM3812, Y8950, YMF262).
 
 Channel ids are "<chip>.<instance>.<channel>" (e.g. "SN76496.0.2"), numbered as libvgm
 numbers them for its mute masks (see mute_env); "S<n>" is a channel of an OPN chip's
-SSG, which libvgm mutes as a linked device.
+SSG, which libvgm mutes as a linked device, and "R<n>" an OPL rhythm sound, whose bit
+depends on the core.
 """
 from __future__ import annotations
 
@@ -328,6 +330,9 @@ class FM:
     SILENT = 960                        # attenuation (of 1023, 0.094 dB steps) that is silence
     CHIP = ""
     NCH = 6
+    SLOTS = 4                           # operators per channel
+    ATTACK_DIV = 16.0                   # the attack's exponential speed: rate speed / this
+    INSTANT_AR = 62                     # effective attack rates from here on are instant
 
     def __init__(self, notes: Notes, inst: int, eg_rate: float):
         self.n, self.inst = notes, inst
@@ -335,7 +340,7 @@ class FM:
         n = self.NCH
         self.on = [False] * n
         # per channel and operator slot: [phase a/d/s/r/off, attenuation 0-1023]
-        self.eg = [[["off", 1023.0] for _ in range(4)] for _ in range(n)]
+        self.eg = [[["off", 1023.0] for _ in range(self.SLOTS)] for _ in range(n)]
         self.eg_t = [0.0] * n
         self.tick_t = 0.0
         self.rates: list = [None] * n              # per channel: the operators' _rates, cached
@@ -387,18 +392,18 @@ class FM:
     def _eg_run(self, c: int, dt: float):
         rates = self.rates[c]
         if rates is None:
-            rates = self.rates[c] = [self._rates(c, slot) for slot in range(4)]
-        for slot in range(4):
+            rates = self.rates[c] = [self._rates(c, slot) for slot in range(self.SLOTS)]
+        for slot in range(self.SLOTS):
             op = self.eg[c][slot]
             if op[0] == "off":
                 continue
             ar, d1r, d2r, rr, sl = rates[slot]
             if op[0] == "a":
-                if ar >= 62:
+                if ar >= self.INSTANT_AR:
                     op[1] = 0.0
                 else:
-                    # attack: each update takes 1/16 of what is left per step
-                    op[1] *= math.exp(-self._speed(ar) / 16.0 * dt)
+                    # attack: each update takes a fraction of what is left (OPN: 1/16)
+                    op[1] *= math.exp(-self._speed(ar) / self.ATTACK_DIV * dt)
                 if op[1] < 1.0:
                     op[0], op[1] = "d", 0.0
             elif op[0] == "d":
@@ -412,11 +417,15 @@ class FM:
                 if op[1] >= 1023:
                     op[0], op[1] = "off", 1023.0
 
+    def carrier_att(self, c: int) -> list:
+        """The carriers' attenuations (envelope plus total level, 1023 = silent)."""
+        alg = self.alg_fb(c) & 7
+        return [self.eg[c][slot][1] + (self.op(c, slot, "tl") & 0x7F) * 8
+                for slot in range(4) if SLOT_OP[slot] in CARRIERS[alg]]
+
     def _level(self, c: int) -> int:
         """The loudest carrier: its envelope plus its total level, as a level 0-127."""
-        alg = self.alg_fb(c) & 7
-        att = [self.eg[c][slot][1] + (self.op(c, slot, "tl") & 0x7F) * 8
-               for slot in range(4) if SLOT_OP[slot] in CARRIERS[alg]]
+        att = self.carrier_att(c)
         best = min(att) if att else 1023
         return 0 if best >= self.SILENT else fm_level(best * 0.09375)
 
@@ -431,6 +440,8 @@ class FM:
         self.eg_t[c] = t
 
     def _emit(self, c: int, t: float, strike: bool = False):
+        if not (self.sounding[c] or strike):
+            return
         cid, name = self.cid(c)
         vel = self._level(c)
         if vel <= 0 and not self.on[c]:
@@ -1023,6 +1034,319 @@ class YM2151(FM):
             self.changed(t, a & 7)
 
 
+OPL_OP = (0, 1, 2, 8, 9, 10, 16, 17, 18)     # channel -> its modulator's operator offset
+OPL_OP_CH = {o + 3 * slot: (c, slot) for c, o in enumerate(OPL_OP) for slot in (0, 1)}
+# OPL rhythm sounds (0xBD bits 4..0): name, MIDI key, how long a hit shows (s), the
+# operator that sounds it (channel, slot)
+OPL_RHYTHM = (("Bass drum", 36, 0.3, (6, 1)), ("Snare", 38, 0.2, (7, 1)),
+              ("Tom", 45, 0.3, (8, 0)), ("Top cymbal", 49, 0.6, (8, 1)),
+              ("Hi-hat", 42, 0.15, (7, 0)))
+
+
+class OPL(FM):
+    """The OPL family (YM3526, YM3812/OPL2, Y8950, YMF262/OPL3): channels of two operators
+    (OPL3: 18 on two ports, and pairs of them joined into four-operator voices).
+    - Key on: 0xB0+ch bit 5; pitch: F-number (0xA0+ch, 0xB0+ch bits 0-1) and block
+      (bits 2-4), f = fnum * fs / 2^(20-block), fs = clock / 72 (OPL3: / 288).
+    - Operators (0x20 multiple/key scaling/sustain, 0x40 level, 0x60 attack/decay, 0x80
+      sustain level/release): 4-bit rates; the carrier is the second operator, or both
+      in additive mode (0xC0 bit 0). Without the sustain bit a note decays at its release
+      rate after the decay (percussive).
+    - Rhythm mode (0xBD bit 5): channels 7-9 become five drums (bits 4-0), shown as hits
+      on their own rows ("R0"-"R4": bass drum, snare, tom, cymbal, hi-hat)."""
+    CHIP, NCH, SLOTS, FS_DIV = "YM3812", 9, 2, 72
+    ATTACK_DIV, INSTANT_AR = 10.6, 60
+    REG = {"mul": 0x20, "tl": 0x40, "ar": 0x60, "rr": 0x80, "wave": 0xE0}
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.clock = clock or 3579545
+        self.fs = self.clock / self.FS_DIV
+        self.reg = [bytearray(256), bytearray(256)]
+        super().__init__(notes, inst, 0.0)
+        self.shots = Shots(notes)
+
+    def _speed(self, rate):
+        """At effective rate 4 (rate 1) a decay over the 96 dB takes about 43.5 s (measured
+        on libvgm's Nuked OPL3; the datasheets say 39.3); each rate step halves it, the
+        two key scaling bits in between add quarters."""
+        if rate <= 0:
+            return 0.0
+        return 1023 / 43.5 * 2.0 ** ((rate >> 2) - 1) * (4 + (rate & 3)) / 4 * self.fs / 49716
+
+    def _chreg(self, c, base):
+        port, cc = divmod(c, 9)
+        return self.reg[port][base + cc]
+
+    def op(self, c, slot, name):
+        port, cc = divmod(c, 9)
+        return self.reg[port][self.REG[name] + OPL_OP[cc] + 3 * slot]
+
+    def alg_fb(self, c):
+        return self._chreg(c, 0xC0)
+
+    def _fnum(self, c):
+        b0 = self._chreg(c, 0xB0)
+        return self._chreg(c, 0xA0) | (b0 & 3) << 8, (b0 >> 2) & 7
+
+    def key(self, c):
+        fnum, block = self._fnum(c)
+        return key_of(fnum * self.fs / (1 << (20 - block))) if fnum else None
+
+    def kc(self, c):
+        fnum, block = self._fnum(c)
+        return (block << 1) | ((fnum >> 9) & 1)
+
+    def _rates(self, c, slot):
+        m, ad, sr = self.op(c, slot, "mul"), self.op(c, slot, "ar"), self.op(c, slot, "rr")
+        rof = self.kc(c) if m & 0x10 else self.kc(c) >> 2
+        eff = lambda v: min(63, 4 * v + rof) if v else 0           # noqa: E731
+        rr, sl = eff(sr & 0x0F), sr >> 4
+        return (eff(ad >> 4), eff(ad & 0x0F), 0 if m & 0x20 else rr, rr,
+                1023.0 if sl == 15 else sl * 32.0)
+
+    # --- four-operator voices (OPL3) ---
+    def partner(self, c):
+        """The channel joined to c in a four-operator voice, if c leads one."""
+        if not (self.reg[1][0x05] & 1):
+            return None
+        for bit, (a, b) in enumerate(((0, 3), (1, 4), (2, 5), (9, 12), (10, 13), (11, 14))):
+            if self.reg[1][0x04] >> bit & 1:
+                if c == a:
+                    return b
+        return None
+
+    def is_partner(self, c):
+        return c in (3, 4, 5, 12, 13, 14) and self.partner(c - 3) == c
+
+    def _eg_run(self, c, dt):
+        super()._eg_run(c, dt)
+        p = self.partner(c)
+        if p is not None:
+            super()._eg_run(p, dt)
+
+    def carrier_att(self, c):
+        tl = lambda ch, slot: self.eg[ch][slot][1] + (self.op(ch, slot, "tl") & 0x3F) * 8  # noqa: E731
+        p = self.partner(c)
+        if p is None:
+            return [tl(c, 1)] + ([tl(c, 0)] if self.alg_fb(c) & 1 else [])
+        mode = (self.alg_fb(c) & 1, self.alg_fb(p) & 1)
+        return {(0, 0): [tl(p, 1)], (1, 0): [tl(c, 0), tl(p, 1)], (0, 1): [tl(c, 1), tl(p, 1)],
+                (1, 1): [tl(c, 0), tl(p, 0), tl(p, 1)]}[mode]
+
+    def key_onoff(self, t, c, now):
+        p = self.partner(c)
+        if p is not None and now != self.on[c]:
+            self._advance(c, t)
+            for op in self.eg[p]:
+                if now:
+                    op[0] = "a"
+                elif op[0] != "off":
+                    op[0] = "r"
+        super().key_onoff(t, c, now)
+
+    def _patch(self, c):
+        sig = []
+        for ch in (c,) if self.partner(c) is None else (c, self.partner(c)):
+            sig.append(self.alg_fb(ch) & 0x0F)
+            for slot in (0, 1):
+                sig += [self.op(ch, slot, n) for n in ("mul", "ar", "rr", "wave")]
+            sig.append(self.op(ch, 0, "tl") & 0x3F)        # the modulator's level shapes it
+        sig = bytes(sig)
+        if sig not in self.patches:
+            self.patches[sig] = f"FM patch {len(self.patches) + 1}"
+        return self.patches[sig]
+
+    def quiet(self, c):
+        return (c in (6, 7, 8) and self.reg[0][0xBD] & 0x20) or self.is_partner(c)
+
+    def cid(self, c):
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        return f"{self.CHIP}.{self.inst}.{c}", f"FM {c + 1}{suffix}"
+
+    def write(self, t, port, a, v):
+        if port and self.NCH < 18:
+            return
+        c = None
+        if 0x20 <= a <= 0x95 or 0xE0 <= a <= 0xF5:        # an operator
+            hit = OPL_OP_CH.get(a & 0x1F) if (a & 0x1F) < 0x16 else None
+            if hit:
+                c = hit[0] + 9 * port
+        elif 0xA0 <= a <= 0xC8 and (a & 0x0F) < 9:
+            c = (a & 0x0F) + 9 * port
+        lead = c - 3 if c is not None and self.is_partner(c) else c
+        if c is not None and (a < 0x40 or 0x60 <= a <= 0x95 or 0xA0 <= a <= 0xB8):
+            self.rates_change(lead, t)
+            self.rates[c] = None
+        self.reg[port][a] = v
+        if port == 0 and a == 0xBD:
+            self._rhythm(t, v)
+        elif c is not None and 0xB0 <= a <= 0xB8 and not self.is_partner(c):
+            self.key_onoff(t, c, bool(v & 0x20))
+            self.changed(t, c)
+        elif c is not None and (0x40 <= a <= 0x55 or 0xA0 <= a <= 0xC8):
+            self.changed(t, lead)
+
+    def _rhythm(self, t, v):
+        if not v & 0x20:
+            return
+        was = getattr(self, "_rh", 0)
+        self._rh = v & 0x1F
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        for k, (name, key, length, (ch, slot)) in enumerate(OPL_RHYTHM):
+            bit = 1 << (4 - k)
+            if v & bit and not was & bit:
+                att = (self.op(ch, slot, "tl") & 0x3F) * 0.75
+                self.shots.hit(f"{self.CHIP}.{self.inst}.R{k}", f"Rhythm{suffix}", t, key,
+                               fm_level(att), name, length)
+
+    def tick(self, t):
+        super().tick(t)
+        self.shots.tick(t)
+
+    def finish(self, t):
+        super().finish(t)
+        for cid in list(self.shots.open):
+            self.shots.stop(cid, t)
+
+
+class YM3526(OPL):
+    CHIP = "YM3526"
+
+
+class YMF262(OPL):
+    CHIP, NCH, FS_DIV = "YMF262", 18, 288
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, clock or 14318180, inst)
+
+
+class Y8950(OPL):
+    """The MSX-AUDIO: an OPL with a delta-T ADPCM channel (registers 0x07-0x12)."""
+    CHIP = "Y8950"
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, clock, inst)
+        suffix = f" ({inst + 1})" if inst else ""
+        self.adpcm = ADPCM(self.shots, f"{self.CHIP}.{inst}.14", "ADPCM" + suffix,
+                           self.clock / 72, 0x07, 5)
+
+    def write(self, t, port, a, v):
+        if port == 0 and 0x07 <= a <= 0x12:
+            self.adpcm.write(t, a, v)
+        else:
+            super().write(t, port, a, v)
+
+
+# the YM2413's instruments 1-15 (and its rhythm sounds), as its ROM has them; register
+# layout as the custom instrument's (0x00-0x07). Values: Mitsutaka Okazaki's emu2413.
+OPLL_TONES = bytes.fromhex(
+    "0000000000000000" "71611e17d0780017" "13411a0dd8f72313" "130199 00f2d42123".replace(" ", "")
+    + "11610e078d647027" "32211e06e1760128" "31221605e0710018" "21611d0782811107"
+    + "33212d13b0700007" "61611b0664651017" "41610b1885f08107" "33018311eaef1004"
+    + "17c12407f8f82212" "61500c05d2f54042" "01015503e4900302" "41418903f1e4c013")
+OPLL_NAMES = ("", "Violin", "Guitar", "Piano", "Flute", "Clarinet", "Oboe", "Trumpet",
+              "Organ", "Horn", "Synthesizer", "Harpsichord", "Vibraphone", "Synth bass",
+              "Acoustic bass", "Electric guitar")
+
+
+class YM2413(OPL):
+    """OPLL (MSX-MUSIC, Master System FM, arcade): nine two-operator channels, each
+    playing one of 15 instruments in ROM or the one custom instrument (0x00-0x07).
+    - 0x10+ch F-number low, 0x20+ch: bit 4 key on, bit 5 sustain, block (bits 1-3), F-number
+      bit 8; f = fnum * fs / 2^(19-block), fs = clock / 72. 0x30+ch: instrument (high
+      bits), volume (low bits, 3 dB steps).
+    - After a key off the release rate is 5 with sustain on, else the instrument's.
+    - Rhythm (0x0E bit 5, keys in bits 4-0): channels 7-9 become five drums, shown as
+      hits (channels 9-13: bass drum, snare, tom, cymbal, hi-hat), volumes 0x36-0x38."""
+    CHIP, NCH, FS_DIV = "YM2413", 9, 72
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, (clock or 3579545) & 0x7FFFFFFF, inst)
+        self.r = bytearray(64)
+
+    def tone(self, c):
+        i = self.r[0x30 + c] >> 4
+        return bytes(self.r[0:8]) if i == 0 else OPLL_TONES[8 * i:8 * i + 8]
+
+    def op(self, c, slot, name):
+        b = self.tone(c)
+        return {"mul": b[slot], "ar": b[4 + slot], "rr": b[6 + slot],
+                "tl": b[2] & 0x3F if slot == 0 else (self.r[0x30 + c] & 0x0F) * 4}[name]
+
+    def alg_fb(self, c):
+        return 0                                     # the carrier alone sounds
+
+    def _fnum(self, c):
+        return self.r[0x10 + c] | (self.r[0x20 + c] & 1) << 8, (self.r[0x20 + c] >> 1) & 7
+
+    def key(self, c):
+        fnum, block = self._fnum(c)
+        return key_of(fnum * self.fs / (1 << (19 - block))) if fnum else None
+
+    def kc(self, c):
+        fnum, block = self._fnum(c)
+        return (block << 1) | ((fnum >> 8) & 1)
+
+    def _rates(self, c, slot):
+        ar, d1r, d2r, rr, sl = super()._rates(c, slot)
+        if self.r[0x20 + c] & 0x20 and not self.on[c]:     # sustain on: release at rate 5
+            rof = self.kc(c) if self.op(c, slot, "mul") & 0x10 else self.kc(c) >> 2
+            rr = min(63, 20 + rof)
+        return ar, d1r, d2r, rr, sl
+
+    def partner(self, c):
+        return None
+
+    def is_partner(self, c):
+        return False
+
+    def quiet(self, c):
+        return c in (6, 7, 8) and self.r[0x0E] & 0x20
+
+    def _patch(self, c):
+        i = self.r[0x30 + c] >> 4
+        if i:
+            return OPLL_NAMES[i]
+        sig = bytes(self.r[0:8])
+        if sig not in self.patches:
+            self.patches[sig] = f"Custom patch {len(self.patches) + 1}"
+        return self.patches[sig]
+
+    def write(self, t, a, v):
+        c = a & 0x0F
+        if a <= 0x07:                               # the custom instrument
+            for ch in range(9):
+                if self.r[0x30 + ch] >> 4 == 0:
+                    self.rates_change(ch, t)
+        elif 0x10 <= a <= 0x38 and c < 9:
+            self.rates_change(c, t)
+        self.r[a & 0x3F] = v
+        if a == 0x0E:
+            self._rhythm(t, v)
+        elif 0x20 <= a <= 0x28 and c < 9:
+            self.key_onoff(t, c, bool(v & 0x10))
+            self.rates[c] = None                    # sustain may have changed the release
+            self.changed(t, c)
+        elif (0x10 <= a <= 0x18 or 0x30 <= a <= 0x38) and c < 9:
+            if 0x30 <= a and self.on[c]:
+                self.patch[c] = self._patch(c)
+            self.changed(t, c)
+
+    def _rhythm(self, t, v):
+        if not v & 0x20:
+            return
+        was = getattr(self, "_rh", 0)
+        self._rh = v & 0x1F
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        vols = (self.r[0x36] & 15, self.r[0x37] & 15, self.r[0x38] >> 4, self.r[0x38] & 15,
+                self.r[0x37] >> 4)
+        for k, (name, key, length, _) in enumerate(OPL_RHYTHM):
+            bit = 1 << (4 - k)
+            if v & bit and not was & bit:
+                self.shots.hit(f"{self.CHIP}.{self.inst}.{9 + k}", f"Rhythm{suffix}", t, key,
+                               fm_level(vols[k] * 3.0), name, length)
+
+
 # chips read here: header clock offset, class, (command -> port) for the first chip and
 # for the second (dual chips: bit 30 of the clock)
 CHIPS = (
@@ -1033,11 +1357,16 @@ CHIPS = (
     (0x48, YM2608, {0x56: 0, 0x57: 1}, {0xA6: 0, 0xA7: 1}),
     (0x4C, YM2610, {0x58: 0, 0x59: 1}, {0xA8: 0, 0xA9: 1}),
     (0x74, "AY8910", {0xA0: 0}, {}),
+    (0x10, YM2413, {0x51: 0}, {0xA1: 0}),
+    (0x50, OPL, {0x5A: 0}, {0xAA: 0}),
+    (0x54, YM3526, {0x5B: 0}, {0xAB: 0}),
+    (0x58, Y8950, {0x5C: 0}, {0xAC: 0}),
+    (0x5C, YMF262, {0x5E: 0, 0x5F: 1}, {0xAE: 0, 0xAF: 1}),
 )
 
 
 # VGM data block types with the delta-T ADPCM's sample memory
-ROM_BLOCKS = {0x81: YM2608, 0x83: YM2610}
+ROM_BLOCKS = {0x81: YM2608, 0x83: YM2610, 0x88: Y8950}
 
 
 def analyse(path: Path, seconds: float) -> dict | None:
@@ -1086,7 +1415,7 @@ def analyse(path: Path, seconds: float) -> dict | None:
                 (r[2] if a[0] & 0x80 else r[1]).write(t, a[0] & 0x7F, a[1])
             elif isinstance(r[0], SN76489):
                 r[0].write(t, a[0])
-            elif isinstance(r[0], (AY, YM2151)):
+            elif isinstance(r[0], (AY, YM2151, YM2413)):
                 r[0].write(t, a[0], a[1])
             else:
                 r[0].write(t, r[1], a[0], a[1])
