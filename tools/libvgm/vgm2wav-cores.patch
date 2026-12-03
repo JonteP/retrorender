@@ -21,7 +21,7 @@ index c143f76..102110c 100644
  
      /* let's get some tags! just printing for now.
       * if we wanted to get *really* fancy we could add
-@@ -397,6 +402,76 @@ int main(int argc, const char *argv[]) {
+@@ -397,6 +402,77 @@ int main(int argc, const char *argv[]) {
      return 0;
  }
  
@@ -31,7 +31,8 @@ index c143f76..102110c 100644
 +        {"YM2151", DEVID_YM2151}, {"YM3812", DEVID_YM3812}, {"YMF262", DEVID_YMF262},
 +        {"GB_DMG", DEVID_GB_DMG}, {"NES_APU", DEVID_NES_APU}, {"YM2203", DEVID_YM2203},
 +        {"YM2608", DEVID_YM2608}, {"YM2610", DEVID_YM2610}, {"AY8910", DEVID_AY8910},
-+        {"YM3526", DEVID_YM3526}, {"Y8950", DEVID_Y8950},
++        {"YM3526", DEVID_YM3526}, {"Y8950", DEVID_Y8950}, {"HuC6280", DEVID_C6280},
++        {"K051649", DEVID_K051649}, {"YMF278B", DEVID_YMF278B},
 +    };
 +    const char *env = getenv("VGM2WAV_CORES");
 +    char item[64];

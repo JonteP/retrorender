@@ -402,3 +402,49 @@ assert [(c["id"], c["group"]) for c in d["channels"]] == [
     ("AY8910.0.0", "AY-3-8910"), ("YM2413.0.0", "YM2413"), ("YM2413.0.1", "YM2413"), ("YM2413.0.2", "YM2413"),
     ("YM2413.0.9", "YM2413")], d["channels"]
 print("ok: groups")
+
+# --- wavetable and PSG chips: Game Boy, NES APU, HuC6280, SCC, OPL4's FM (pitches checked
+# against libvgm's rendering of the same writes) ---
+gb = lambda a, v: bytes([0xB3, a, v])                   # noqa: E731
+x = 2048 - round(131072 / 440)
+d = run({0x80: 4194304}, gb(0x16, 0x80) + gb(0x14, 0x77) + gb(0x15, 0xFF) + gb(0x06, 0x80) + gb(0x07, 0xF0)
+        + gb(0x08, x & 255) + gb(0x09, 0x80 | (x >> 8)) + wait(22050), 0.5)
+assert [(c["id"], c["group"]) for c in d["channels"]] == [("GB_DMG.0.1", "Game Boy")], d["channels"]
+assert round(d["notes"][0][3]) == 69 and d["instruments"][d["notes"][0][5]]["name"] == "Square 50%"
+# square 1's sweep (period 7, up, shift 7) from 110 Hz: up to ~48 by 1.5 s, as libvgm plays it
+x = 856
+d = run({0x80: 4194304}, gb(0x16, 0x80) + gb(0x00, 0x77) + gb(0x01, 0x80) + gb(0x02, 0xF0) + gb(0x03, x & 255)
+        + gb(0x04, 0x80 | (x >> 8)) + wait(44100) + wait(44100), 2.0)
+k = [n[3] + n[6][-1][1] if len(n) > 6 else n[3] for n in d["notes"] if n[1] <= 1.5][-1]
+assert abs(k - 48) < 0.6, d["notes"]
+# ... and one that overflows (shift 3: 856 + 107 ... past 2047) stops at ~0.4 s
+d = run({0x80: 4194304}, gb(0x16, 0x80) + gb(0x00, 0x73) + gb(0x01, 0x80) + gb(0x02, 0xF0) + gb(0x03, x & 255)
+        + gb(0x04, 0x80 | (x >> 8)) + wait(44100), 1.0)
+assert 0.35 < max(n[1] + n[2] for n in d["notes"]) < 0.42, d["notes"]
+
+nes = lambda a, v: bytes([0xB4, a, v])                  # noqa: E731
+d = run({0x84: 1789773}, nes(0x15, 0x0F) + nes(0x00, 0xBF) + nes(0x02, 0xFD) + nes(0x03, 0x08) + wait(22050), 0.5)
+assert [(c["id"], c["group"]) for c in d["channels"]] == [("NES_APU.0.0", "2A03")] and round(d["notes"][0][3]) == 69
+
+pce = lambda a, v: bytes([0xB9, a, v])                  # noqa: E731
+fq = round(3579545 / (32 * 440))
+d = run({0xA4: 3579545}, pce(1, 0xFF) + pce(0, 0) + pce(4, 0x40) + pce(4, 0x00)
+        + b"".join(pce(6, 31 if i < 16 else 0) for i in range(32)) + pce(5, 0xFF) + pce(2, fq & 255)
+        + pce(3, fq >> 8) + pce(4, 0x9F) + wait(22050), 0.5)
+assert d["channels"][0]["id"] == "HuC6280.0.0" and round(d["notes"][0][3]) == 69 and d["notes"][0][4] == 127
+assert d["instruments"][d["notes"][0][5]]["name"] == "Wave 1"
+
+scc = lambda p, a, v: bytes([0xD2, p, a, v])            # noqa: E731
+fs = round(1789772 / (16 * 440)) - 1
+d = run({0x9C: 1789772}, b"".join(scc(0, i, 0x7F if i < 16 else 0x80) for i in range(32)) + scc(1, 0, fs & 255)
+        + scc(1, 1, fs >> 8) + scc(2, 0, 15) + scc(3, 0, 1) + wait(22050), 0.5)
+assert [(c["id"], c["group"]) for c in d["channels"]] == [("K051649.0.0", "SCC")] and round(d["notes"][0][3]) == 69
+
+o4 = lambda p, a, v: bytes([0xD0, p, a, v])             # noqa: E731
+fn = round(440 * (1 << 16) * 684 / 33868800)
+d = run({0x60: 33868800}, o4(1, 5, 1) + o4(0, 0x20, 0x21) + o4(0, 0x23, 0x21) + o4(0, 0x40, 0x3F) + o4(0, 0x43, 0)
+        + o4(0, 0x60, 0xF0) + o4(0, 0x63, 0xF0) + o4(0, 0x83, 0x0F) + o4(0, 0xC0, 0x30) + o4(0, 0xA0, fn & 255)
+        + o4(0, 0xB0, 0x20 | 16 | (fn >> 8)) + wait(22050), 0.5)
+assert [(c["id"], c["group"]) for c in d["channels"]] == [("YMF278B.0.S0", "OPL4")] and round(d["notes"][0][3]) == 69
+assert mute_env(["YMF278B.0.S0", "YMF278B.0.S18"]) == f"YMF278B.0=0/{1 | 1 << 18}"
+print("ok: wave chips")
