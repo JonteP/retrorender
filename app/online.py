@@ -106,10 +106,11 @@ def parse_index(page: str, base: str) -> tuple[list[str], list[tuple[str, str, s
     dirs, files = [], []
     for m in re.finditer(r'<a href="([^"?#]+)">([^<]*)</a>\s*([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{5})?'
                          r'\s*([0-9.]+[KMGT]?|-)?', page):
-        href, mod, size = m.group(1), m.group(3) or "", m.group(4) or ""
+        # the href is HTML: "&amp;" (Nintendo R&amp;D1) is "&" in the URL
+        href, mod, size = html.unescape(m.group(1)), m.group(3) or "", m.group(4) or ""
         if href.startswith(("/", "http", "..")):
             continue
-        name = html.unescape(unquote(href))
+        name = unquote(href)
         if href.endswith("/"):
             dirs.append(urljoin(base, href))
         elif re.search(r"\.(7z|zip)$", name, re.I):
@@ -462,6 +463,12 @@ class Online:
                 cols = {r[1] for r in self.cat.db.execute("PRAGMA table_info(remote)")}
                 if "artist" not in cols:            # added with vgmrips (composers)
                     self.cat.db.execute("ALTER TABLE remote ADD COLUMN artist TEXT")
+                # links listed with "&amp;" for "&" (a 404): fixed, and their failed
+                # downloads can be tried again
+                self.cat.db.execute("UPDATE remote SET url=replace(url, '&amp;', '&'),"
+                                    " state=CASE state WHEN 'error' THEN 'remote' ELSE state END,"
+                                    " error=CASE state WHEN 'error' THEN NULL ELSE error END"
+                                    " WHERE url LIKE '%&amp;%'")
                 # downloads that were queued or running when the app stopped start over
                 self.cat.db.execute("UPDATE remote SET state='remote', error=NULL"
                                     " WHERE state IN ('queued', 'downloading')")

@@ -118,3 +118,14 @@ js = JoshwSource({})
 assert js.known_systems(["nsf", "3ds", "switch", "3sf", "hes", "gone"]) == ["nsf", "3sf", "switch", "hes"]
 assert js.known_systems(["atari_st", "psf5", "xone"]) == ["atari_st", "psf5", "xone"]
 print("ok: joshw systems")
+
+# an Apache index writes "&" in a link as "&amp;": the URL must have "&" (Dr. Mario's
+# "(Nintendo R&D1)" was a 404)
+from online import parse_index   # noqa: E402
+page = ('<a href="Dr.%20Mario%20(1990-07-27)(Nintendo%20R&amp;D1)(Nintendo).7z">Dr. Mario (1990-07-27)'
+        '(Nintendo R&amp;D1)(Nintendo).7z</a> 2020-01-01 10:00  52K')
+_, files = parse_index(page, "https://nsf.joshw.info/d/")
+assert files == [("Dr. Mario (1990-07-27)(Nintendo R&D1)(Nintendo).7z",
+                  "https://nsf.joshw.info/d/Dr.%20Mario%20(1990-07-27)(Nintendo%20R&D1)(Nintendo).7z",
+                  "2020-01-01 10:00", "52K")], files
+print("ok: index links")
