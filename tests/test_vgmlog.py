@@ -478,3 +478,64 @@ t24 = next(p[0] for p in d["notes"][0][6] if p[2] <= 127 // 2)
 assert 5.6 < t24 < 6.3, t24
 assert mute_env(["YMF278B.0.0", "YMF278B.0.23", "YMF278B.0.S1"]) == f"YMF278B.0={1 | 1 << 23}/2"
 print("ok: opl4 wave")
+
+# --- sample chips (pitches, lengths and mutes checked against libvgm's rendering) ---
+import random   # noqa: E402
+sine = [math.sin(2 * math.pi * i / 100) for i in range(16384)]
+
+
+def run_hdr(clocks, body, secs, extra=None):
+    h = bytearray(vgm171(clocks, body))
+    for o, b in (extra or {}).items():
+        h[o] = b
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "x.vgm"
+        p.write_bytes(bytes(h))
+        return analyse(p, secs)
+
+
+def notes_of(d):
+    return [(d["channels"][n[0]]["id"], n[3] + (n[6][-1][1] if len(n) > 6 else 0), round(n[1], 3), round(n[2], 3),
+             d["instruments"][n[5]]["name"]) for n in d["notes"]]
+
+
+# SegaPCM: an 8-bit sine (100 samples a period) at step 0x80, i.e. 15625 samples/s: 156 Hz
+rom = bytes(int(128 + 100 * x) & 255 for x in sine)
+sp = lambda a, v: bytes([0xC0, a & 255, a >> 8, v])     # noqa: E731
+body = (bytes([0x67, 0x66, 0x80]) + struct.pack("<III", 8 + len(rom), 0x80000, 0) + rom + sp(0x86, 0x03)
+        + sp(0x02, 0x7F) + sp(0x03, 0x7F) + sp(0x06, 0x3F) + sp(0x07, 0x80) + sp(0x84, 0) + sp(0x85, 0)
+        + sp(0x86, 0x02) + wait(44100) + wait(22050))
+(n,) = notes_of(run_hdr({0x38: 4000000}, body, 1.5))
+assert n[0] == "SegaPCM.0.0" and abs(n[1] - 51.06) < 0.1 and abs(n[3] - 1.049) < 0.01, n
+
+# RF5C68: a sign-magnitude sine at 0x1000 (to 0xFF, looping), step 0x800: 325.5 Hz, off at 1 s
+ram = bytes((0x80 | min(126, int(100 * x))) if x >= 0 else min(126, int(-100 * x)) for x in sine[:10000]) + b"\xFF"
+rf = lambda a, v: bytes([0xB0, a, v])                   # noqa: E731
+body = (bytes([0x67, 0x66, 0xC0]) + struct.pack("<I", 2 + len(ram)) + struct.pack("<H", 0x1000) + ram
+        + rf(7, 0xC0) + rf(0, 0xFF) + rf(1, 0xFF) + rf(3, 0x08) + rf(5, 0x10) + rf(6, 0x10) + rf(8, 0xFE)
+        + wait(44100) + rf(8, 0xFF) + wait(4410))
+(n,) = notes_of(run_hdr({0x40: 12500000}, body, 1.1))
+assert n[0] == "RF5C68.0.0" and abs(n[1] - 63.79) < 0.1 and abs(n[3] - 1.0) < 0.01, n
+
+# QSound: a signed sine, rate 0x1000 (24038 samples/s: 240 Hz), 16000 samples, no loop
+rom = bytes(int(100 * x) & 255 for x in sine)
+qs = lambda r, v: bytes([0xC4, v >> 8, v & 255, r])     # noqa: E731
+body = (bytes([0x67, 0x66, 0x8F]) + struct.pack("<III", 8 + len(rom), 0x10000, 0) + rom + qs(15 * 8, 0x8000)
+        + qs(2, 0x1000) + qs(5, 16000) + qs(6, 0x2000) + qs(1, 0) + wait(44100))
+(n,) = notes_of(run_hdr({0xB4: 60000000}, body, 1.0))
+assert n[0] == "QSound.0.0" and abs(n[1] - 58.52) < 0.1 and abs(n[3] - 16000 / 24038) < 0.01, n
+
+# OKIM6295: phrase 1 (4000 bytes of ADPCM: 8000 nibbles at 1 MHz / 165) on voices 1 and 2;
+# a stop for voice 4 leaves them
+random.seed(2)
+rom = bytearray(0x400) + bytes(random.randint(0, 255) for _ in range(4000))
+rom[8:14] = bytes([0, 0x04, 0x00, 0x00, 0x13, 0x9F])
+ok = lambda a, v: bytes([0xB8, a, v])                   # noqa: E731
+body = (bytes([0x67, 0x66, 0x8B]) + struct.pack("<III", 8 + len(rom), 0x40000, 0) + bytes(rom)
+        + ok(0, 0x81) + ok(0, 0x10) + wait(22050) + ok(0, 0x81) + ok(0, 0x20) + wait(44100) + ok(0, 0x40) + wait(22050))
+ns = notes_of(run_hdr({0x98: 1000000}, body, 2.0))
+assert [(x[0], x[2], x[3], x[4]) for x in ns] == [("OKIM6295.0.0", 0.0, 1.32, "Phrase 1"),
+                                                  ("OKIM6295.0.1", 0.5, 1.32, "Phrase 1")], ns
+assert mute_env(["SegaPCM.0.15", "QSound.0.3", "RF5C164.0.2", "OKIM6295.0.1"]) == \
+    f"SegaPCM.0={1 << 15},QSound.0=8,RF5C164.0=4,OKIM6295.0=2"
+print("ok: sample chips")

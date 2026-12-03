@@ -6,7 +6,8 @@ registers, and turn them into notes per channel. One decoder per chip family: th
 SN76489 PSG, the AY-3-8910/YM2149 PSG, Yamaha's OPN family (YM2612; YM2203, YM2608 and
 YM2610 with their SSG, rhythm and ADPCM parts), OPM (YM2151), the OPL family (YM2413,
 YM3526, YM3812, Y8950, YMF262, and the YMF278B's FM part), the Game Boy, the NES APU (with
-engines/neslog.py), the HuC6280 and Konami's SCC.
+engines/neslog.py), the HuC6280, Konami's SCC, and the sample players: the OPL4's
+wavetable, OKI MSM6295, Sega PCM, Ricoh RF5C68/RF5C164 and Capcom QSound.
 
 Channel ids are "<chip>.<instance>.<channel>" (e.g. "SN76496.0.2"), numbered as libvgm
 numbers them for its mute masks (see mute_env); "S<n>" is a channel of an OPN chip's
@@ -1915,6 +1916,396 @@ class OPL4:
         self.wave.finish(t)
 
 
+class SampleVoices:
+    """Voices that play samples, as notes: started (a strike), moved (pitch or level
+    while it plays), stopped, or ended by themselves at a time (a sample's end)."""
+
+    def __init__(self, notes: Notes, chip: str, inst: int, n: int, name: str):
+        self.n, self.chip, self.inst, self.name = notes, chip, inst, name
+        self.end_at: list = [None] * n          # when each playing voice ends by itself
+        self.playing = [False] * n
+
+    def _id(self, v):
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        return f"{self.chip}.{self.inst}.{v}", f"{self.name} {v + 1}{suffix}"
+
+    def start(self, t, v, key, vel, inst, length=None):
+        cid, name = self._id(v)
+        if vel <= 0 or key is None:
+            self.stop(t, v)
+            return
+        self.n.set(cid, name, t, max(0.0, min(127.0, key)), max(1, vel), inst, strike=True)
+        self.playing[v] = True
+        self.end_at[v] = t + length if length else None
+
+    def move(self, t, v, key, vel, inst):
+        if not self.playing[v]:
+            return
+        if vel <= 0 or key is None:
+            self.stop(t, v)
+            return
+        cid, name = self._id(v)
+        self.n.set(cid, name, t, max(0.0, min(127.0, key)), max(1, vel), inst, strike=False)
+
+    def stop(self, t, v):
+        if self.playing[v]:
+            cid, name = self._id(v)
+            end = self.end_at[v]
+            self.n.set(cid, name, t if end is None else min(t, end), None, 0, "", strike=False)
+        self.playing[v], self.end_at[v] = False, None
+
+    def tick(self, t):
+        for v, end in enumerate(self.end_at):
+            if end is not None and t >= end:
+                self.stop(end, v)
+
+    def finish(self, t):
+        for v in range(len(self.playing)):
+            self.stop(t, v)
+
+
+def _lin_level(x: float) -> int:
+    """A linear amplitude (1 = full) as a level 0-127 (48 dB)."""
+    return fm_level(-20 * math.log10(x)) if x > 0 else 0
+
+
+class PitchCache:
+    """Sample pitch periods, found once per sample (see pitch_period)."""
+
+    def __init__(self):
+        self.periods: dict = {}
+
+    def key(self, sid, rate: float, pcm, ref: float) -> float:
+        """The key a sample plays at `rate` samples/s: its pitch, or relative (`ref` = C4)."""
+        if sid not in self.periods:
+            data = pcm()
+            self.periods[sid] = pitch_period(data) if len(data) >= 256 else None
+        p = self.periods[sid]
+        if not rate:
+            return 60.0
+        return key_of(rate / p) if p else 60 + 12 * math.log2(rate / ref)
+
+
+class OKIM6295:
+    """OKI MSM6295 (arcade): four ADPCM voices playing phrases from a ROM (VGM 0xB8
+    register 0: a phrase number (bit 7 set), then the voices to start (bits 4-7) and
+    their attenuation (bits 0-3); a byte without bit 7 stops voices (bits 3-6)).
+    The phrase table: 8 bytes a phrase (18-bit start and end). All play at one rate,
+    clock / 165 (or / 132 with pin 7, bit 31 of the clock), so each phrase gets its own
+    row (a drum map); register 0x0F and the NMK112 registers bank the ROM."""
+    CHIP = "OKIM6295"
+    FLAG31 = True
+    ATTEN = (0, 3.2, 6.0, 9.2, 12.0, 14.5, 18.0, 20.5, 24.0)
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.clock = (clock & 0x7FFFFFFF) or 1000000
+        self.pin7 = bool(clock & 0x80000000)
+        self.v = SampleVoices(notes, self.CHIP, inst, 4, "Voice")
+        self.rom = bytearray()
+        self.command = -1
+        self.bank, self.nmk_mode, self.nmk = 0, 0, [0, 0, 0, 0]
+        self.clk_buf = bytearray(4)
+
+    def block(self, typ, start, data):
+        if len(self.rom) < start + len(data):
+            self.rom.extend(b"\xFF" * (start + len(data) - len(self.rom)))
+        self.rom[start:start + len(data)] = data
+
+    def _byte(self, off):
+        if not self.nmk_mode:
+            a = self.bank | off
+        elif off < 0x400 and self.nmk_mode & 0x80:
+            a = (off & 0x3FF) | self.nmk[(off >> 8) & 3] << 16
+        else:
+            a = (off & 0xFFFF) | self.nmk[(off >> 16) & 3] << 16
+        return self.rom[a] if a < len(self.rom) else 0
+
+    def write(self, t, a, v):
+        if a == 0:
+            self._command(t, v)
+        elif 0x08 <= a <= 0x0B:
+            self.clk_buf[a & 3] = v
+            if a == 0x0B:
+                self.clock = int.from_bytes(self.clk_buf, "little") or self.clock
+        elif a == 0x0C:
+            self.pin7 = bool(v)
+        elif a == 0x0E:
+            self.nmk_mode = v
+        elif a == 0x0F:
+            self.bank = v << 18
+        elif 0x10 <= a <= 0x13:
+            self.nmk[a & 3] = v
+
+    def _command(self, t, v):
+        self.v.tick(t)
+        if self.command >= 0:
+            p = self.command * 8
+            start = (self._byte(p) << 16 | self._byte(p + 1) << 8 | self._byte(p + 2)) & 0x3FFFF
+            stop = (self._byte(p + 3) << 16 | self._byte(p + 4) << 8 | self._byte(p + 5)) & 0x3FFFF
+            rate = self.clock / (132 if self.pin7 else 165)
+            for k in range(4):
+                if v >> (4 + k) & 1 and not self.v.playing[k] and start < stop:
+                    att = self.ATTEN[v & 15] if (v & 15) < 9 else None
+                    vel = fm_level(att) if att is not None else 0
+                    self.v.start(t, k, 24 + self.command % 96, vel, f"Phrase {self.command}",
+                                 2 * (stop - start + 1) / rate)
+            self.command = -1
+        elif v & 0x80:
+            self.command = v & 0x7F
+        else:
+            for k in range(4):
+                if v >> (3 + k) & 1:
+                    self.v.stop(t, k)
+
+    def tick(self, t):
+        self.v.tick(t)
+
+    def finish(self, t):
+        self.v.tick(t)
+        self.v.finish(t)
+
+
+class SegaPCM:
+    """Sega PCM (Sega's arcade boards: OutRun, Space Harrier ...): 16 voices of 8-bit
+    unsigned samples (VGM 0xC0 aaaa dd into its registers). Per voice v (at 8 * v): +2/+3
+    volume left/right (7 bits), +4/+5 loop address, +6 end (high byte), +7 step; at
+    0x80 + 8 * v: +4/+5 the address, +6 control (bit 0 stops it, bit 1 no loop, the rest a
+    bank, shifted and masked as the header's interface register says). A voice plays at
+    clock / 128 * step / 256 samples a second; its key is that over the sample's pitch
+    period (the ROM is in the VGM)."""
+    CHIP = "SegaPCM"
+
+    def __init__(self, notes: Notes, clock: int, inst: int, shift: int = 0, mask: int = 0):
+        self.clock = clock or 4000000
+        self.ram = bytearray(0x800)
+        for v in range(16):
+            self.ram[0x86 + 8 * v] = 1
+        self.v = SampleVoices(notes, self.CHIP, inst, 16, "Voice")
+        self.rom = bytearray()
+        self.shift = shift
+        self.mask = (mask or 0x70) & (0x1FFFFF >> shift)
+        self.pitch = PitchCache()
+
+    def block(self, typ, start, data):
+        if len(self.rom) < start + len(data):
+            self.rom.extend(bytes(start + len(data) - len(self.rom)))
+        self.rom[start:start + len(data)] = data
+
+    def _state(self, v):
+        r = self.ram
+        off = (r[0x86 + 8 * v] & self.mask) << self.shift
+        start = (r[0x85 + 8 * v] << 8) | r[0x84 + 8 * v]
+        end = (r[0x06 + 8 * v] + 1) << 8
+        loop = (r[0x05 + 8 * v] << 8) | r[0x04 + 8 * v]
+        rate = self.clock / 128 * r[0x07 + 8 * v] / 256
+        vel = _lin_level(((r[0x02 + 8 * v] & 0x7F) + (r[0x03 + 8 * v] & 0x7F)) / 2 / 127)
+
+        def pcm():
+            a, out = start, []
+            while len(out) < 6000 and a < end:
+                b = self.rom[(off | a) % len(self.rom)] if self.rom else 0x80
+                out.append(b - 0x80)
+                a += 1
+            return out
+        key = self.pitch.key((off, start, end), rate, pcm, self.clock / 128)
+        return key, vel, f"Sample {off + start:06X}", (None if not r[0x86 + 8 * v] & 2 else
+                                                         (end - start) / rate if rate else None)
+
+    def cmd(self, t, op, a):
+        addr, v = a[0] | (a[1] & 0x7F) << 8, a[2]
+        if addr >= 0x800:
+            return
+        self.v.tick(t)
+        old = self.ram[addr]
+        self.ram[addr] = v
+        if addr >= 0x100:
+            return
+        ch, reg = (addr & 0x7F) >> 3, addr & 7
+        if addr & 0x80 and reg == 6:
+            if old & 1 and not v & 1 or (not v & 1 and not self.v.playing[ch]):
+                key, vel, inst, length = self._state(ch)
+                self.v.start(t, ch, key, vel, inst, length)
+            elif v & 1:
+                self.v.stop(t, ch)
+        elif not addr & 0x80 and reg in (2, 3, 7) and addr < 0x80:
+            key, vel, inst, _ = self._state(ch)
+            self.v.move(t, ch, key, vel, inst)
+
+    def tick(self, t):
+        self.v.tick(t)
+
+    def finish(self, t):
+        self.v.tick(t)
+        self.v.finish(t)
+
+
+class RF5C68:
+    """Ricoh RF5C68 / RF5C164 (Mega CD, FM Towns, Sega System 18): eight voices of 8-bit
+    sign-magnitude samples in 64 kB of RAM (VGM 0xB0/0xB1 registers, 0xC1/0xC2 memory,
+    data blocks 0xC0/0xC1). Register 7: bit 6 set picks the voice (bits 0-2) for registers
+    0-6, else the memory bank for writes; bit 7 turns the chip on. Per voice: 0 volume, 1
+    pan (nibbles), 2/3 step (11 fraction bits), 4/5 loop start, 6 start (high byte).
+    Register 8: the voices on (bit clear). A voice plays at clock / 384 * step / 2048
+    samples a second until 0xFF, where it loops."""
+    CHIP = "RF5C68"
+    OPS = (0xB0, 0xC1)
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.clock = clock or 12500000
+        self.mem = bytearray(0x10000)
+        self.v = SampleVoices(notes, self.CHIP, inst, 8, "Voice")
+        self.regs = [bytearray(7) for _ in range(8)]
+        self.sel, self.bank, self.on = 0, 0, False
+        self.enabled = 0
+        self.pitch = PitchCache()
+
+    def block(self, typ, start, data):
+        self.mem[start:start + len(data)] = data[:max(0, 0x10000 - start)]
+
+    def _state(self, ch):
+        r = self.regs[ch]
+        step = r[2] | r[3] << 8
+        rate = self.clock / 384 * step / 2048
+        start = r[6] << 8
+        pan = max(r[1] >> 4, r[1] & 15) / 15
+        vel = _lin_level(r[0] / 255 * pan)
+
+        def pcm():
+            a, out = start, []
+            while len(out) < 6000:
+                b = self.mem[a & 0xFFFF]
+                if b == 0xFF:
+                    loop = r[4] | r[5] << 8
+                    if loop >= a or self.mem[loop] == 0xFF:
+                        break
+                    a = loop
+                    continue
+                out.append(b & 0x7F if b & 0x80 else -(b & 0x7F))
+                a += 1
+            return out
+        key = self.pitch.key(start, rate, pcm, self.clock / 384)
+        return key, vel, f"Sample {start:04X}"
+
+    def cmd(self, t, op, a):
+        if op == self.OPS[1]:                           # memory write
+            self.mem[(self.bank * 0x1000) | ((a[0] | a[1] << 8) & 0x0FFF)] = a[2]
+            return
+        reg, v = a[0], a[1]
+        if reg < 7:
+            self.regs[self.sel][reg] = v
+            if self.v.playing[self.sel] and reg < 4:
+                self.v.move(t, self.sel, *self._state(self.sel))
+        elif reg == 7:
+            self.on = bool(v & 0x80)
+            if v & 0x40:
+                self.sel = v & 7
+            else:
+                self.bank = v & 15
+            if not self.on:
+                for ch in range(8):
+                    self.v.stop(t, ch)
+        elif reg == 8:
+            new = ~v & 0xFF
+            for ch in range(8):
+                if new >> ch & 1 and not self.enabled >> ch & 1 and self.on:
+                    self.v.start(t, ch, *self._state(ch))
+                elif not new >> ch & 1:
+                    self.v.stop(t, ch)
+            self.enabled = new
+
+    def finish(self, t):
+        self.v.finish(t)
+
+
+class RF5C164(RF5C68):
+    CHIP = "RF5C164"
+    OPS = (0xB1, 0xC2)
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, clock, inst)
+
+
+class QSound:
+    """Capcom QSound (CPS-2): 16 voices of 8-bit samples (VGM 0xC4 mmll rr: a 16-bit
+    value to register rr). Per voice v (at 8 * v): +0 the next voice's bank, +1 the
+    address (writing it starts a sample), +2 rate (4.12 fixed point), +4 loop length,
+    +5 end address, +6 volume (0 is off). It plays at clock / 2496 * rate / 4096 samples
+    a second; its key is that over the sample's pitch period (the ROM is in the VGM)."""
+    CHIP = "QSound"
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.clock = clock or 60000000
+        self.fs = self.clock / 2496
+        self.r = [0] * 256
+        self.bank = [0x8000] * 16
+        self.v = SampleVoices(notes, self.CHIP, inst, 16, "Voice")
+        self.rom = bytearray()
+        self.start = [0] * 16
+        self.pitch = PitchCache()
+
+    def block(self, typ, start, data):
+        if len(self.rom) < start + len(data):
+            self.rom.extend(bytes(start + len(data) - len(self.rom)))
+        self.rom[start:start + len(data)] = data
+
+    def _state(self, v):
+        rate = self.fs * self.r[8 * v + 2] / 4096
+        vol = self.r[8 * v + 6]
+        vel = _lin_level(min(1.0, vol / 0x2000)) if vol < 0x8000 else 0
+        bank = (self.bank[v] & 0x7FFF) << 16
+        start, end = self.start[v], self.r[8 * v + 5]
+        loop = self.r[8 * v + 4]
+
+        def pcm():
+            out, a = [], start
+            while len(out) < 6000 and self.rom:
+                if a >= end:
+                    if not loop:
+                        break
+                    a -= loop
+                b = self.rom[(bank | (a & 0xFFFF)) % len(self.rom)]
+                out.append(b - 256 if b & 0x80 else b)
+                a += 1
+            return out
+        key = self.pitch.key((bank, start, end), rate, pcm, self.fs)
+        length = None if loop else ((end - start) / rate if rate and end > start else None)
+        return key, vel, f"Sample {bank | start:06X}", length
+
+    def cmd(self, t, op, a):
+        value, reg = a[0] << 8 | a[1], a[2]
+        self.v.tick(t)
+        self.r[reg] = value
+        if reg >= 0x80:
+            return
+        v, k = reg >> 3, reg & 7
+        if k == 0:
+            self.bank[(v + 1) % 16] = value
+        elif k == 1:
+            self.start[v] = value
+            key, vel, inst, length = self._state(v)
+            self.v.stop(t, v)
+            if self.r[8 * v + 6]:
+                self.v.start(t, v, key, vel, inst, length)
+        elif k == 6:
+            key, vel, inst, length = self._state(v)
+            if not value:
+                self.v.stop(t, v)
+            elif not self.v.playing[v]:
+                self.v.start(t, v, key, vel, inst, length)
+            else:
+                self.v.move(t, v, key, vel, inst)
+        elif k == 2 and self.v.playing[v]:
+            key, vel, inst, _ = self._state(v)
+            self.v.move(t, v, key, vel, inst)
+
+    def tick(self, t):
+        self.v.tick(t)
+
+    def finish(self, t):
+        self.v.tick(t)
+        self.v.finish(t)
+
+
 # how a chip is named in the studio's channel groups (the ids keep libvgm's names)
 CHIP_LABEL = {"SN76496": "SN76489", "AY8910": "AY-3-8910", "NES_APU": "2A03", "GB_DMG": "Game Boy",
               "K051649": "SCC", "YMF278B": "OPL4"}
@@ -1940,7 +2331,17 @@ CHIPS = (
     (0xA4, HuC6280, {0xB9: "bit7"}, {}),
     (0x9C, SCC, {0xD2: "bit7p"}, {}),
     (0x60, OPL4, {0xD0: "bit7p"}, {}),
+    # sample chips: their own commands ("cmd") and data blocks
+    (0x98, OKIM6295, {0xB8: "bit7"}, {}),
+    (0x38, SegaPCM, {0xC0: "cmd"}, {}),
+    (0x40, RF5C68, {0xB0: "cmd", 0xC1: "cmd"}, {}),
+    (0x6C, RF5C164, {0xB1: "cmd", 0xC2: "cmd"}, {}),
+    (0xB4, QSound, {0xC4: "cmd"}, {}),
 )
+# VGM data block types -> chip class: ROM images (size, start, data) and RAM writes
+# (16-bit start, data)
+SAMPLE_ROMS = {0x80: SegaPCM, 0x8B: OKIM6295, 0x8F: QSound}
+SAMPLE_RAMS = {0xC0: RF5C68, 0xC1: RF5C164}
 
 
 # VGM data block types with the delta-T ADPCM's sample memory
@@ -1971,6 +2372,9 @@ def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
                 if 0x7A <= head_end and d[0x79] & 0x10:        # YM2149 with pin 26 low
                     ay_clock /= 2
                 chip = AY(notes, ay_clock, "AY8910", i)
+            elif cls is SegaPCM:
+                chip = SegaPCM(notes, clock & 0x3FFFFFFF, i, d[0x3C] if 0x3D <= head_end else 0,
+                               d[0x3E] if 0x3F <= head_end else 0)
             elif cls is OPL4:
                 # the OPL4's sample ROM, if the user has it (vgm2wav plays with it too)
                 rom = next((f.read_bytes() for d in rom_dirs for f in [Path(d) / "yrw801.rom"]
@@ -1980,6 +2384,7 @@ def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
                 # bit 31 is a variant flag (YM3438, YM2610B ...); NES APU (FDS) and SCC (SCC+)
                 # take it, the others not
                 chip = cls(notes, clock & (0xBFFFFFFF if getattr(cls, "FLAG31", False) else 0x3FFFFFFF), i)
+            chip.inst_no = i
             chips.append(chip)
             if cls is YM2612 and i == 0:
                 fm = chip
@@ -1988,6 +2393,8 @@ def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
             if cls == "AY8910" and i == 1:
                 route[0xA0] = ("ay2", route[0xA0][0], chip)
             for op, port in first.items():
+                if port == "cmd" and i == 0:
+                    route[op] = ("cmd", chip)
                 if port in ("bit7", "bit7p"):
                     prev = route.get(op)
                     pair = prev[1] if prev and prev[0] in ("bit7", "bit7p") else []
@@ -2004,6 +2411,8 @@ def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
         if r is not None:
             if r[0] == "ay2":                           # AY8910: bit 7 of the register = chip 2
                 (r[2] if a[0] & 0x80 else r[1]).write(t, a[0] & 0x7F, a[1])
+            elif r[0] == "cmd":
+                r[1].cmd(t, op, a)
             elif r[0] == "bit7":                        # aa dd, bit 7 of aa: chip 2
                 c = r[1][1 if a[0] & 0x80 and len(r[1]) > 1 else 0]
                 if not (a[0] & 0x80 and len(r[1]) < 2):
@@ -2024,6 +2433,13 @@ def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
             fm.dac_seek(t, struct.unpack_from("<I", a)[0])
         elif op == 0x67 and a[0] == 0x00:
             blocks.append(a[1])
+        elif op == 0x67 and (a[0] in SAMPLE_ROMS and a[1] >= 8 or a[0] in SAMPLE_RAMS and a[1] >= 2):
+            for c in chips:
+                if type(c) is (SAMPLE_ROMS.get(a[0]) or SAMPLE_RAMS.get(a[0])) and c.inst_no == int(a[3]):
+                    if a[0] in SAMPLE_ROMS:
+                        c.block(a[0], struct.unpack_from("<I", d, a[2] + 4)[0], d[a[2] + 8:a[2] + a[1]])
+                    else:
+                        c.block(a[0], struct.unpack_from("<H", d, a[2])[0], d[a[2] + 2:a[2] + a[1]])
         elif op == 0x67 and a[0] in OPL4_BLOCKS and a[1] >= 8:
             for c in chips:
                 if isinstance(c, OPL4) and c.inst == int(a[3]):
