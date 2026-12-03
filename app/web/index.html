@@ -189,6 +189,13 @@
   .studio .sch button { padding: 1px 6px; font-size: 11px; min-width: 22px; }
   .studio .sch button.on { color: var(--accent); border-color: var(--accent); }
   .studio .sch.off .nm { opacity: .45; }
+  /* channels grouped by chip: the chip's name runs up a strip on the left */
+  .studio .sgrp { display: flex; border-bottom: 2px solid var(--line); box-sizing: border-box; }
+  .studio .sgrp .glab { width: 18px; flex: none; display: flex; align-items: center; justify-content: center;
+    border-right: 1px solid var(--line); background: var(--panel2); overflow: hidden; }
+  .studio .sgrp .glab span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px;
+    letter-spacing: .06em; color: var(--muted); white-space: nowrap; }
+  .studio .sgrp .grows { flex: 1; min-width: 0; }
   .studio canvas { width: 100%; display: block; }
   .studio .sempty { padding: 24px; color: var(--muted); }
   .qpanel { position: fixed; right: 0; top: 57px; bottom: 65px; width: min(400px, 100vw); z-index: 7;
@@ -548,8 +555,21 @@ async function studioTrack(t) {
     if (studio.song !== t) return;
     if (!r.ok) throw new Error(d.error || r.statusText);
     studio.data = d;
+    studioFit();
     studioDraw();
   } catch (e) { if (studio.song === t) { studio.data = { error: e.message }; studioDraw(); } }
+}
+// the panel grows upwards so every channel shows (at least 30 px a lane); from the
+// height the user set (or the default) for each track
+function studioFit() {
+  const d = studio.data, panel = $("#studio"), body = $("#sBody");
+  const saved = store.get("studio:h", 0);
+  panel.style.height = saved ? saved + "px" : "";
+  if (!d || !d.channels || studio.view !== "lanes") return;
+  const groups = new Set(d.channels.map((c) => c.group || "")).size;
+  const need = d.channels.length * 30 + (groups > 1 ? 2 * groups : 0);
+  const extra = need - body.clientHeight;
+  if (extra > 0) panel.style.height = Math.min(panel.getBoundingClientRect().height + extra, window.innerHeight - 120) + "px";
 }
 function studioDraw() {
   const d = studio.data, t = studio.song, list = $("#sChans");
@@ -570,15 +590,19 @@ function studioDraw() {
   // lanes share the height; a hidden channel keeps only a thin row
   const HID = 22, nh = d.channels.filter((c, i) => studio.hidden.has(i)).length;
   const vis = d.channels.length - nh;
-  studio.laneH = lanes ? Math.max(30, Math.floor((avail - nh * HID) / Math.max(1, vis))) : 30;
+  // chips as groups (a 2 px line between them), when there is more than one
+  const groups = [...new Set(d.channels.map((c) => c.group || ""))];
+  const grouped = groups.length > 1, GAP = grouped ? 2 : 0;
+  studio.laneH = lanes ? Math.max(30, Math.floor((avail - nh * HID - GAP * groups.length) / Math.max(1, vis))) : 30;
   let top = 0;
   studio.lanes = d.channels.map((c, i) => {
     const h = lanes && studio.hidden.has(i) ? HID : studio.laneH;
     const r = { top, h };
     top += h;
+    if (grouped && (i + 1 === d.channels.length || d.channels[i + 1].group !== c.group)) { r.end = true; top += GAP; }
     return r;
   });
-  list.innerHTML = d.channels.map((c, i) => {
+  const rows = d.channels.map((c, i) => {
     const insts = [...new Set(d.notes.filter((n) => n[0] === i).map((n) => n[5]))];
     const inst = insts.length ? d.instruments[insts[0]] : null;
     const label = inst ? `${inst.name}${insts.length > 1 ? ` +${insts.length - 1}` : ""}` : "";
@@ -589,7 +613,16 @@ function studioDraw() {
       <span class="lvl"><i></i></span>
       <button class="mute ${studioMuted(c) ? "on" : ""}" title="Mute">M</button>
       <button class="vis ${studio.hidden.has(i) ? "" : "on"}" title="Show / hide">◉</button></div>`;
-  }).join("");
+  });
+  if (grouped) {
+    let html = "";
+    for (const g of groups) {
+      const idx = d.channels.map((c, i) => (c.group || "") === g ? i : -1).filter((i) => i >= 0);
+      html += `<div class="sgrp"><div class="glab" title="${esc(g)}"><span>${esc(g)}</span></div>
+        <div class="grows">${idx.map((i) => rows[i]).join("")}</div></div>`;
+    }
+    list.innerHTML = html;
+  } else list.innerHTML = rows.join("");
   list.querySelectorAll(".sch").forEach((row) => {
     const i = +row.dataset.i;
     row.querySelector(".mute").onclick = () => studioToggleMute(i);
@@ -665,7 +698,10 @@ function studioFrame() {
   const css = getComputedStyle(document.body);
   g.strokeStyle = css.getPropertyValue("--line") || "#333";
   g.lineWidth = 1;
-  if (lanes) for (let i = 1; i < n; i++) { g.beginPath(); g.moveTo(0, L[i].top + .5); g.lineTo(W, L[i].top + .5); g.stroke(); }
+  if (lanes) for (let i = 1; i < n; i++) {
+    g.beginPath(); g.moveTo(0, L[i].top + .5); g.lineTo(W, L[i].top + .5); g.stroke();
+    if (L[i - 1].end) { g.fillStyle = g.strokeStyle; g.fillRect(0, L[i - 1].top + L[i - 1].h, W, L[i].top - L[i - 1].top - L[i - 1].h); }
+  }
   else {
     const [lo, hi] = d._all, kh = H / Math.max(1, hi - lo + 1);
     g.fillStyle = "rgba(255,255,255,.03)";
@@ -750,7 +786,7 @@ function studioOpen(on) {
 })();
 $("#pStudio").onclick = () => studioOpen($("#studio").hidden);
 $("#sClose").onclick = () => studioOpen(false);
-$("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioDraw(); };
+$("#sLanes").onclick = () => { studio.view = "lanes"; $("#sLanes").classList.add("on"); $("#sRoll").classList.remove("on"); studioFit(); studioDraw(); };
 $("#sRoll").onclick = () => { studio.view = "roll"; $("#sRoll").classList.add("on"); $("#sLanes").classList.remove("on"); studioDraw(); };
 $("#sMuteAll").onclick = studioMuteAll;
 $("#sHideAll").onclick = studioHideAll;

@@ -237,8 +237,20 @@ class Notes:
             res.append(r)
         return res
 
-    def result(self, seconds: float) -> dict:
-        order = sorted(range(len(self.channels)), key=lambda i: self.channels[i]["id"])
+    def result(self, seconds: float, chips: tuple = ()) -> dict:
+        """Channels grouped by chip (in the order given, then by name), each chip's own
+        channels first, then its SSG ("S") and rhythm ("R") ones; each gets its chip as
+        "group" ("YM2413", "AY-3-8910 #2")."""
+        def key(i):
+            chip, inst, ch = self.channels[i]["id"].rsplit(".", 2)
+            kind = {"S": 1, "R": 2}.get(ch[:1], 0)
+            num = int(ch[1:] if kind else ch) if (ch[1:] if kind else ch).isdigit() else 0
+            rank = chips.index(chip) if chip in chips else len(chips)
+            return rank, chip, int(inst) if inst.isdigit() else 0, kind, num
+        order = sorted(range(len(self.channels)), key=key)
+        for ch in self.channels:
+            chip, inst, _ = ch["id"].rsplit(".", 2)
+            ch["group"] = CHIP_LABEL.get(chip, chip) + (f" #{int(inst) + 1}" if inst not in ("", "0") else "")
         remap = {old: new for new, old in enumerate(order)}
         notes = []
         for ch, st in self.states.items():
@@ -1369,6 +1381,9 @@ class YM2413(OPL):
                                fm_level(vols[k] * 3.0), name, length)
 
 
+# how a chip is named in the studio's channel groups (the ids keep libvgm's names)
+CHIP_LABEL = {"SN76496": "SN76489", "AY8910": "AY-3-8910"}
+
 # chips read here: header clock offset, class, (command -> port) for the first chip and
 # for the second (dual chips: bit 30 of the clock)
 CHIPS = (
@@ -1470,4 +1485,6 @@ def analyse(path: Path, seconds: float) -> dict | None:
     for c in chips:
         if hasattr(c, "finish"):
             c.finish(seconds)
-    return notes.result(seconds)
+    chip_order = tuple(dict.fromkeys(c.CHIP if hasattr(c, "CHIP") else getattr(c, "chip", "SN76496")
+                                     for c in chips))
+    return notes.result(seconds, chip_order)
