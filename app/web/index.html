@@ -549,15 +549,29 @@ async function studioTrack(t) {
   studio.song = t; studio.data = null; studio.hidden = new Set();
   studioDraw();
   if (!t) return;
-  try {
-    const r = await fetch(`/studio?path=${encodeURIComponent(t.file)}&sub=${t.sub}`);
+  // first the next stretch from where it plays (quick), then the whole track
+  const url = `/studio?path=${encodeURIComponent(t.file)}&sub=${t.sub}`;
+  const take = async (q) => {
+    const r = await fetch(url + q);
     const d = await r.json();
-    if (studio.song !== t) return;
+    if (studio.song !== t) return null;
     if (!r.ok) throw new Error(d.error || r.statusText);
+    // hidden lanes follow their channels (a later part may bring new ones)
+    const old = studio.data && studio.data.channels ? studio.data.channels : null;
+    const hid = old ? new Set([...studio.hidden].map((i) => old[i] && old[i].id)) : null;
     studio.data = d;
-    studioFit();
+    if (hid && d.channels) studio.hidden = new Set(d.channels.map((c, i) => hid.has(c.id) ? i : -1).filter((i) => i >= 0));
+    if (!old || (d.channels && d.channels.length !== old.length)) studioFit();
     studioDraw();
-  } catch (e) { if (studio.song === t) { studio.data = { error: e.message }; studioDraw(); } }
+    return d;
+  };
+  try {
+    const first = await take(`&upto=${Math.ceil(playPos() + 20)}`);
+    if (first && first.partial) await take("");
+  } catch (e) {
+    // keep a start already shown; only a track with nothing to show gets the error
+    if (studio.song === t && !(studio.data && studio.data.channels)) { studio.data = { error: e.message }; studioDraw(); }
+  }
 }
 // the panel grows upwards so every channel shows (at least 30 px a lane); from the
 // height the user set (or the default) for each track
