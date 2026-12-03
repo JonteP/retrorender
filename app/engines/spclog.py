@@ -155,7 +155,6 @@ class SDSP:
         self.n = notes
         self.ram = ram
         self.r = bytearray(regs[:128].ljust(128, b"\0"))
-        self.r[0x4C] = 0                           # the saved key on has already happened
         self.env = [Envelope() for _ in range(8)]
         self.playing = [False] * 8
         self.pos = [0.0] * 8                       # samples played (for one-shot samples)
@@ -166,10 +165,11 @@ class SDSP:
         self.samples: dict = {}                    # (start, loop) -> (pcm, length)
         self.t = 0.0
         self.pending: dict = {}                    # voice -> when its key on takes effect
-        for v in range(8):                         # voices that sound in the snapshot
-            envx = self.r[v * 16 + 8] & 0x7F
-            if envx and not (self.r[0x5C] >> v) & 1:
-                self._key_on(0.0, v, envx << 4)
+        # As the emulator loads a snapshot: every voice silent (the saved ENVX values are
+        # stale), and a key on still in KON takes effect at the start.
+        for v in range(8):
+            if (self.r[0x4C] >> v) & 1:
+                self.pending[v] = KON_DELAY
 
     def _id(self, v):
         return f"{CHIP}.0.{v}", f"Voice {v + 1}"
@@ -188,15 +188,13 @@ class SDSP:
             self.samples[sid] = brr_decode(self.ram, sid[0], sid[1], 8192)
         return self.samples[sid]
 
-    def _key_on(self, t, v, env=0):
+    def _key_on(self, t, v):
         srcn = self.r[v * 16 + 4]
         sid = self._entry(srcn)
         self.sample[v] = (srcn, sid)
         self.length[v] = self._brr(sid)[1]
         self.pos[v] = 0.0
         self.env[v].start()
-        if env:                                    # already sounding (a snapshot)
-            self.env[v].env, self.env[v].phase = float(env), "sustain"
         self.playing[v] = True
         self.shown[v] = None
         self._show(t, v, strike=True)

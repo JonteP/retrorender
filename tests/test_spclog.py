@@ -131,10 +131,12 @@ d = analyse(log(voice() + voice(1) + [(0.0, 0x3D, 2), (0.0, 0x6C, 0x1F), (0.0, 0
 names = {d["instruments"][x[5]]["name"] for x in d["notes"]}
 assert names == {"Sample 0", "Noise"} and all(abs(x[1] + x[2] - 0.4) < 1e-3 for x in d["notes"])
 
-# a voice sounding in the snapshot (ENVX > 0) is a note from the start
+# a snapshot as the emulator loads it: the saved ENVX values are stale (voice 2: no note),
+# and a key on left in KON plays from the start (voice 1)
 d = analyse("", spc(regs={0x00: 0x7F, 0x02: A4 & 255, 0x03: A4 >> 8, 0x05: 0xFF, 0x06: 0xE0,
-                          0x08: 0x7F}), 0.5)
-assert len(d["notes"]) == 1 and d["notes"][0][1] == 0 and d["notes"][0][3] == 69
+                          0x18: 0x7F, 0x4C: 0x01}), 0.5)
+assert len(d["notes"]) == 1 and d["notes"][0][1] < 1e-3 and d["notes"][0][3] == 69, d["notes"]
+assert d["channels"][0]["id"] == "S-DSP.0.0"
 
 assert mask(["S-DSP.0.0", "S-DSP.0.7", "bad"]) == 0x81
 
