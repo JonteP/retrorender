@@ -52,6 +52,7 @@ jobs:
           python tests/test_policy.py
           python tests/test_nsfplay.py
           python tests/test_vgmlog.py
+          python tests/test_neslog.py
       - name: Compile all modules
         run: python -m compileall -q app tests
 

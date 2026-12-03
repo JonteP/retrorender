@@ -8,8 +8,10 @@ hardware. Track lists, titles and lengths still come from libgme's reading of th
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -32,12 +34,33 @@ class NsfplayEngine(Engine):
     def probe(self, path: Path) -> list[TrackInfo]:
         return self.prober.probe(path)
 
+    def analyse(self, path: Path, track: TrackInfo, seconds: float):
+        """Channels and notes for the studio view: nsf2wav plays the track (at a low
+        sample rate, without keeping the sound) and logs the sound chips' register
+        writes, which engines/neslog.py reads."""
+        from .neslog import analyse
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "writes.log"
+            env = dict(os.environ, NSF2WAV_LOG=str(log))
+            r = subprocess.run(
+                [self.cli, "--quiet", f"--track={track.index + 1}", f"--length_ms={math.ceil(seconds * 1000)}",
+                 "--fade_ms=0", "--samplerate=2000", "--channels=1", str(path), "/dev/null"],
+                capture_output=True, env=env, timeout=120)
+            if not log.is_file():
+                raise EngineError(f"nsf2wav: {r.stderr.decode('utf-8', 'replace').strip()[:300] or 'no register log'}")
+            return analyse(log.read_text(errors="replace"), path, seconds)
+
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         ms = math.ceil(frames * 1000 / self.sample_rate) + 50
+        env = dict(os.environ)
+        from .neslog import mask
+        m = mask((track.extra or {}).get("mute"))
+        if m:
+            env["NSF2WAV_MASK"] = str(m)             # channels muted in the studio view
         p = subprocess.Popen(
             [self.cli, "--quiet", f"--track={track.index + 1}", f"--length_ms={ms}", "--fade_ms=0",
              f"--samplerate={self.sample_rate}", "--channels=2", str(path), "/dev/stdout"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
             head = p.stdout.read(44)                # nsf2wav writes a plain 44-byte header
             if len(head) < 44 or head[:4] != b"RIFF":

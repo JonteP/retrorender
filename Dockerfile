@@ -40,16 +40,17 @@ RUN mkdir -p /out/bin /out/lib \
 # xsfplay: our CLI around the xSF emulator cores (tools/xsfplay). Every core is pinned to a
 # commit so a change upstream cannot break or silently change playback.
 # NSFPlay's nsf2wav (contrib/), pinned, with our patch: an explicit length wins over the
-# file's. Like libvgm, a failed build leaves NSF to libgme instead of failing the image.
+# file's, NSF2WAV_MASK mutes channels and NSF2WAV_LOG logs the register writes (studio
+# view). Like libvgm, a failed build leaves NSF to libgme instead of failing the image.
 FROM debian:bookworm-slim AS nsfplay
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY tools/nsfplay/nsf2wav-length.patch /nsf2wav-length.patch
+COPY tools/nsfplay/nsf2wav.patch /nsf2wav.patch
 RUN mkdir -p /out && mkdir /src && cd /src && git init -q \
     && git remote add origin https://github.com/bbbradsmith/nsfplay \
     && git fetch -q --depth 1 origin 6af5406e3325b5507bea1ae1a57c77d5efe5c7f3 \
-    && git checkout -q FETCH_HEAD && git apply /nsf2wav-length.patch \
+    && git checkout -q FETCH_HEAD && git apply /nsf2wav.patch \
     && make -C contrib release -j"$(nproc)" \
     && cp contrib/nsf2wav /out/ \
     || echo '!!! nsfplay build failed, continuing without nsf2wav'
