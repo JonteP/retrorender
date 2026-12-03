@@ -1,0 +1,85 @@
+"""The NES register-log decoder (studio view) on hand-written NSFPlay logs."""
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from engines.neslog import analyse, mask, nsf_timing   # noqa: E402
+
+
+def nsf(chips=0, pal=False) -> Path:
+    h = bytearray(0x80)
+    h[0:5] = b"NESM\x1a"
+    struct.pack_into("<H", h, 0x6E, 16639)
+    struct.pack_into("<H", h, 0x78, 19997)
+    h[0x7A], h[0x7B] = int(pal), chips
+    p = Path(tempfile.mkdtemp()) / "t.nsf"
+    p.write_bytes(bytes(h) + bytes(16))
+    return p
+
+
+def log(init, frames):
+    """init: writes before the first play call; frames: {frame: writes}, up to the last"""
+    out = ["BEGIN(\"t\")", "INIT(00,00)"] + [f"WRITE({a:04X},{v:02X})" for a, v in init]
+    for n in range(max(frames) + 1):
+        out.append(f"PLAY({n})")
+        out += [f"WRITE({a:04X},{v:02X})" for a, v in frames.get(n, [])]
+    return "\n".join(out)
+
+
+assert nsf_timing(nsf()) == (0.016639, 1789773)
+assert nsf_timing(nsf(pal=True)) == (0.019997, 1662607)
+
+# pulse 1: constant volume, A4 (timer 253), held (halt bit); an octave up at frame 60;
+# off ($4015) at frame 120
+p = nsf()
+d = analyse(log([(0x4015, 0x0F), (0x4000, 0xBF), (0x4002, 0xFD), (0x4003, 0x08)],
+                {60: [(0x4002, 0x7E)], 120: [(0x4015, 0x00)], 130: []}), p, 3.0)
+assert [c["id"] for c in d["channels"]] == ["2A03.0.0"] and d["channels"][0]["group"] == "2A03"
+n = d["notes"]
+assert [round(x[3]) for x in n] == [69, 81] and abs(n[0][1]) < 1e-9 and abs(n[1][1] - 60 * 0.016639) < 1e-3, n
+assert abs(n[1][1] + n[1][2] - 120 * 0.016639) < 1e-3 and d["instruments"][n[0][5]]["name"] == "Pulse 50%"
+
+# the envelope (not constant volume, period 3): decays from 15 by one every 4/240 s, to
+# silence after ~0.25 s; the length counter (index 1: 254 half frames) does not end it first
+d = analyse(log([(0x4015, 0x01), (0x4000, 0x83), (0x4002, 0xFD), (0x4003, 0x08)], {40: []}), p, 1.0)
+(n,) = d["notes"]
+assert 0.2 < n[2] < 0.3, n
+# the length counter (index 3: 2 half frames) ends a held-volume note after one frame
+d = analyse(log([(0x4015, 0x01), (0x4000, 0x9F), (0x4002, 0xFD), (0x4003, 0x18)], {10: []}), p, 1.0)
+(n,) = d["notes"]
+assert n[2] < 0.03, n
+
+# triangle: the linear counter (control set, reload 127) holds it; reload 0 silences it
+d = analyse(log([(0x4015, 0x04), (0x4008, 0xFF), (0x400A, 0x7E), (0x400B, 0x08)],
+                {30: [(0x4008, 0x80)], 40: []}), p, 1.0)
+(n,) = d["notes"]
+assert round(n[3]) == 69 and abs(n[2] - 31 * 0.016639) < 0.02, n
+
+# DMC: a sample started by $4015 bit 4, length from $4013 and the rate; another start
+# while it plays does nothing; the same sample again later is the same row
+d = analyse(log([(0x4010, 0x0F), (0x4012, 0x00), (0x4013, 0x10), (0x4015, 0x10)],
+                {2: [(0x4015, 0x10)], 30: [(0x4015, 0x00), (0x4015, 0x10)], 40: []}), p, 1.0)
+dm = d["notes"]
+assert len(dm) == 2 and dm[0][3] == dm[1][3], dm
+assert abs(dm[0][2] - 257 * 8 / (1789773 / 54)) < 0.002, dm
+
+# expansions: VRC6 pulse and saw, VRC7, 5B, N163 and FDS, as their own groups
+p = nsf(chips=0x3F)
+d = analyse(log([(0x9000, 0x3F), (0x9001, 0xFD), (0x9002, 0x80),
+                 (0xB000, 0x20), (0xB001, 0x21), (0xB002, 0x81),
+                 (0x9010, 0x30), (0x9030, 0x30), (0x9010, 0x10), (0x9030, 0xAD), (0x9010, 0x20), (0x9030, 0x19),
+                 (0xC000, 7), (0xE000, 0x3E), (0xC000, 0), (0xE000, 0xFD), (0xC000, 8), (0xE000, 0x0F),
+                 (0xF800, 0x7C), (0x4800, 0xE1), (0xF800, 0x78), (0x4800, 0x00), (0xF800, 0x7A), (0x4800, 0x20),
+                 (0xF800, 0x7F), (0x4800, 0x0F),
+                 (0x4080, 0xA0), (0x4082, 0x00), (0x4083, 0x04)], {30: []}), p, 0.6)
+ids = [c["id"] for c in d["channels"]]
+assert ids == ["VRC6.0.12", "VRC6.0.14", "VRC7.0.15", "FDS.0.5", "N163.0.21", "5B.0.9"], ids
+key = {d["channels"][x[0]]["id"]: round(x[3]) for x in d["notes"]}
+# the pitches measured from NSFPlay's own output for these writes
+assert key == {"VRC6.0.12": 69, "VRC6.0.14": 69, "VRC7.0.15": 76, "FDS.0.5": 69, "N163.0.21": 108, "5B.0.9": 57}, key
+assert d["instruments"][[x for x in d["notes"] if d["channels"][x[0]]["id"] == "VRC7.0.15"][0][5]]["name"] == "Instrument 3"
+
+assert mask(["2A03.0.0", "VRC6.0.14", "N163.0.21", "x"]) == 1 | 1 << 14 | 1 << 21
+print("ok: nes")

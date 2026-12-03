@@ -1,5 +1,5 @@
 diff --git a/contrib/nsf2wav.cpp b/contrib/nsf2wav.cpp
-index 3ce71fe..8e5f3fb 100644
+index 3ce71fe..bd08b1d 100644
 --- a/contrib/nsf2wav.cpp
 +++ b/contrib/nsf2wav.cpp
 @@ -49,6 +49,8 @@ struct Nsf2WavOptions {
@@ -54,3 +54,17 @@ index 3ce71fe..8e5f3fb 100644
          options.fade_ms = nsf.nsfe_entry[nsfe_i].fade;
      } else if (nsf.fade_in_ms >= 0) {
          options.fade_ms = nsf.fade_in_ms;
+@@ -317,6 +323,13 @@ int main(int argc, char *argv[]) {
+     config["MASTER_VOLUME"] = 256; /* default volume = 128 */
+     config["APU2_OPTION5"] = 0; /* disable randomized noise phase at reset */
+     config["APU2_OPTION7"] = 0; /* disable randomized tri phase at reset */
++    /* retrorender: NSF2WAV_MASK mutes channels (NSFPlay's MASK bits); NSF2WAV_LOG writes the
++       sound chips' register writes, with PLAY(n) at each play call, to a file (studio view) */
++    if (const char *m = getenv("NSF2WAV_MASK")) config["MASK"] = (int)strtol(m, NULL, 0);
++    if (const char *l = getenv("NSF2WAV_LOG")) {
++        config["LOG_CPU"] = 1;
++        config["LOG_CPU_FILE"] = l;
++    }
+ 
+     player.SetConfig(&config);
+     if(!player.Load(&nsf)) {

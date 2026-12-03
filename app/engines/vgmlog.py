@@ -631,9 +631,9 @@ class AY:
     full). A channel with neither tone nor noise (sample playback by volume) is silent."""
 
     def __init__(self, notes: Notes, clock: float, chip: str, inst: int, prefix: str = "",
-                 label: str = "PSG"):
+                 label: str = "PSG", base: int = 0):
         self.n, self.clock, self.chip, self.inst = notes, clock or 1789772, chip, inst
-        self.prefix, self.label = prefix, label
+        self.prefix, self.label, self.base = prefix, label, base     # base: first channel number
         self.r = bytearray(16)
         self.r[7] = 0x3F
 
@@ -651,7 +651,7 @@ class AY:
 
     def update(self, t: float, c: int):
         suffix = f" ({self.inst + 1})" if self.inst else ""
-        cid = f"{self.chip}.{self.inst}.{self.prefix}{c}"
+        cid = f"{self.chip}.{self.inst}.{self.prefix}{c + self.base}"
         name = f"{self.label} {'ABC'[c]}{suffix}"
         tone, noise = not (self.r[7] >> c) & 1, not (self.r[7] >> (c + 3)) & 1
         amp = self.r[8 + c]
