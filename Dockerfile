@@ -55,6 +55,22 @@ RUN mkdir -p /out && mkdir /src && cd /src && git init -q \
     && cp contrib/nsf2wav /out/ \
     || echo '!!! nsfplay build failed, continuing without nsf2wav'
 
+# spc2wav: our CLI around blargg's SPC emulator from Game_Music_Emu (tools/spc2wav), pinned
+# (0.6.6): the SNES output filter, voice muting and the S-DSP register log (studio view).
+# A failed build leaves SPC to libgme.
+FROM debian:bookworm-slim AS spc2wav
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY tools/spc2wav /src/spc2wav
+RUN mkdir -p /out && cd /src && git init -q gme && cd gme \
+    && git remote add origin https://github.com/libgme/game-music-emu \
+    && git fetch -q --depth 1 origin e5088858f504c200a65b798fa9553dabff089458 \
+    && git checkout -q FETCH_HEAD \
+    && make -C /src/spc2wav GME=/src/gme OUT=/src/build -j"$(nproc)" \
+    && cp /src/build/spc2wav /out/ \
+    || echo '!!! spc2wav build failed, continuing without it'
+
 FROM debian:bookworm-slim AS xsfplay
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git ca-certificates cmake make gcc g++ zlib1g-dev python3 \
@@ -91,6 +107,7 @@ COPY --from=libvgm /out/bin/ /usr/local/bin/
 COPY --from=libvgm /out/lib/ /usr/local/lib/
 COPY --from=xsfplay /out/xsfplay /usr/local/bin/xsfplay
 COPY --from=nsfplay /out/ /usr/local/bin/
+COPY --from=spc2wav /out/ /usr/local/bin/
 RUN ldconfig
 COPY app /app
 COPY config.toml /config/config.toml

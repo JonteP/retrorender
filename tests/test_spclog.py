@@ -1,0 +1,164 @@
+"""The SNES S-DSP register-log decoder (studio view) on hand-written spc2wav logs, and
+spc2wav itself if it is installed (python3 tests/test_spclog.py)."""
+import math
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from engines.spclog import CLOCK, analyse, brr_decode, mask  # noqa: E402
+from engines.vgmlog import pitch_period  # noqa: E402
+
+A4 = 1802                       # pitch: a 32-sample period at 14080 Hz = 440 Hz
+
+
+def brr(period=32, periods=2, loop=True, amp=0.8):
+    """A sine as BRR blocks (filter 0, range 12), looping on itself or not."""
+    xs = [amp * math.sin(2 * math.pi * i / period) for i in range(period * periods)]
+    out = bytearray()
+    blocks = len(xs) // 16
+    for b in range(blocks):
+        out.append(12 << 4 | ((3 if loop else 1) if b == blocks - 1 else 0))
+        nib = [max(-8, min(7, round(x * 32767 / 2048 / 2))) for x in xs[b * 16:b * 16 + 16]]
+        out += bytes((nib[i] & 15) << 4 | nib[i + 1] & 15 for i in range(0, 16, 2))
+    return bytes(out)
+
+
+def spc(steps=(), samples=(brr(),), regs=None) -> Path:
+    """An SPC file: samples at 0x400 on (DIR 3), and a program at 0x1000 that runs
+    steps: ("w", reg, value) writes a DSP register, ("d", n) waits n * ~1.5 ms."""
+    h = bytearray(0x10200)
+    h[0:33] = b"SNES-SPC700 Sound File Data v0.30"
+    h[33:35], h[0x23] = b"\x1a\x1a", 27
+    struct.pack_into("<H", h, 0x25, 0x1000)
+    h[0x2B] = 0xEF
+    ram = bytearray(0x10000)
+    at = 0x400
+    for i, s in enumerate(samples):
+        ram[at:at + len(s)] = s
+        ram[0x300 + 4 * i:0x304 + 4 * i] = struct.pack("<HH", at, at)
+        at += len(s)
+    prog = []
+    for kind, *a in steps:
+        if kind == "w":
+            prog += [0x8F, a[0], 0xF2, 0x8F, a[1], 0xF3]       # MOV $F2,#reg; MOV $F3,#val
+        else:
+            n = a[0]
+            while n > 0:                                     # MOV X,#k; MOV Y,#0; DEC Y;
+                k = min(255, n)                              # BNE; DEC X; BNE
+                prog += [0xCD, k, 0x8D, 0x00, 0xDC, 0xD0, 0xFD, 0x1D, 0xD0, 0xF8]
+                n -= k
+    prog += [0x2F, 0xFE]                                     # BRA $
+    ram[0x1000:0x1000 + len(prog)] = bytes(prog)
+    h[0x100:0x10100] = ram
+    r = bytearray(128)
+    r[0x5D] = 3
+    for a, v in (regs or {}).items():
+        r[a] = v
+    h[0x10100:0x10180] = r
+    p = Path(tempfile.mkdtemp()) / "t.spc"
+    p.write_bytes(bytes(h))
+    return p
+
+
+def log(writes):
+    """writes: [(seconds, reg, value)]"""
+    return "\n".join(f"{round(t * CLOCK)} {a:02x} {v:02x}" for t, a, v in writes)
+
+
+def voice(v=0, pitch=A4, adsr=(0xFF, 0xE0), srcn=0, at=0.0):
+    b = v * 16
+    return [(at, b, 0x7F), (at, b + 1, 0x7F), (at, b + 4, srcn), (at, b + 5, adsr[0]),
+            (at, b + 6, adsr[1]), (at, b + 2, pitch & 255), (at, b + 3, pitch >> 8)]
+
+
+# BRR: the looping sine decodes to its period; a one-shot sample has a length
+pcm, length = brr_decode(spc().read_bytes()[0x100:0x10100], 0x400, 0x400, 4096)
+assert length is None and len(pcm) == 4096 and abs(pitch_period(pcm) - 32) < 0.05
+s = brr(loop=False)
+ram = bytearray(0x10000)
+ram[0x400:0x400 + len(s)] = s
+assert brr_decode(bytes(ram), 0x400, 0x400, 4096)[1] == 64
+
+p = spc()
+# key on: A4; key off releases it (8 a sample: 0x7FF in 8 ms); an octave up after that
+d = analyse(log(voice() + [(0.01, 0x4C, 1), (0.5, 0x5C, 1), (0.6, 0x5C, 0),
+                           (0.6, 2, (2 * A4) & 255), (0.6, 3, (2 * A4) >> 8), (0.6, 0x4C, 1)]), p, 1.0)
+assert [c["id"] for c in d["channels"]] == ["S-DSP.0.0"] and d["channels"][0]["group"] == "S-DSP"
+n = d["notes"]
+assert [x[3] for x in n] == [69, 81] and n[0][4] == 127, n
+assert abs(n[0][1] - 0.01) < 1e-3 and abs(n[0][1] + n[0][2] - 0.508) < 2e-3, n[0]
+assert abs(n[1][1] - 0.6) < 1e-3 and n[1][1] + n[1][2] == 1.0
+assert d["instruments"][n[0][5]]["name"] == "Sample 0"
+
+# a key on while the voice's key-off bit is still set does not start it
+d = analyse(log(voice() + [(0.0, 0x5C, 1), (0.01, 0x4C, 1)]), p, 0.5)
+assert d["notes"] == []
+
+# ADSR: instant attack, decay to sustain level 3 (0x400, -6 dB) at rate 16 (64 samples a
+# step), then sustain at rate 10 (256 samples a step); the line falls the whole time
+d = analyse(log(voice(adsr=(0x8F, 3 << 5 | 10)) + [(0.0, 0x4C, 1)]), p, 2.0)
+(note,) = d["notes"]
+line = note[6]
+lv = {round(t, 2): v for t, _, v in line}
+assert note[4] == 127 and all(b[2] <= a[2] for a, b in zip(line, line[1:]))
+# 0.35 s: about at the sustain level (6 dB down = 16 steps of 127/48 dB); 1.8 s: 7.8 dB
+# below 0.3 s (as measured in spc2wav's output)
+near = lambda t: lv[min(lv, key=lambda k: abs(k - t))]   # noqa: E731
+assert abs(near(0.35) - (127 - 16)) <= 2 and abs((near(0.3) - near(1.8)) - 7.8 * 127 / 48) <= 2
+
+# GAIN, direct: the level follows it; 0 is silence (the note ends)
+d = analyse(log(voice(adsr=(0x00, 0)) + [(0.0, 7, 0x7F), (0.0, 0x4C, 1), (0.3, 7, 0x20),
+                                         (0.6, 7, 0x00)]), p, 1.0)
+(note,) = d["notes"]
+assert note[4] == 127 and abs(note[2] - 0.6) < 1e-3 and note[6][-1][2] < 127 - 30, note
+
+# a one-shot sample ends by itself: 1280 samples at 32 kHz * 0x0800 / 0x1000 = 80 ms; its
+# pitch is still found (32 samples a period at 16 kHz = 500 Hz)
+p1 = spc(samples=(brr(periods=40, loop=False),))
+d = analyse(log(voice(pitch=0x800) + [(0.1, 0x4C, 1)]), p1, 0.5)
+assert abs(d["notes"][0][2] - 0.08) < 1e-3 and d["notes"][0][3] == 71, d["notes"]
+
+# noise on voice 2; soft reset (FLG bit 7) stops everything
+d = analyse(log(voice() + voice(1) + [(0.0, 0x3D, 2), (0.0, 0x6C, 0x1F), (0.0, 0x4C, 3),
+                                       (0.4, 0x6C, 0x80)]), p, 1.0)
+names = {d["instruments"][x[5]]["name"] for x in d["notes"]}
+assert names == {"Sample 0", "Noise"} and all(abs(x[1] + x[2] - 0.4) < 1e-3 for x in d["notes"])
+
+# a voice sounding in the snapshot (ENVX > 0) is a note from the start
+d = analyse("", spc(regs={0x00: 0x7F, 0x02: A4 & 255, 0x03: A4 >> 8, 0x05: 0xFF, 0x06: 0xE0,
+                          0x08: 0x7F}), 0.5)
+assert len(d["notes"]) == 1 and d["notes"][0][1] == 0 and d["notes"][0][3] == 69
+
+assert mask(["S-DSP.0.0", "S-DSP.0.7", "bad"]) == 0x81
+
+# spc2wav (built from tools/spc2wav), if installed: its log and its audio agree
+cli = shutil.which("spc2wav")
+if cli:
+    steps = [("w", 0x6C, 0x20), ("w", 0x0C, 0x7F), ("w", 0x1C, 0x7F)] + \
+        [("w", a, v) for _, a, v in voice()] + \
+        [("w", 0x4C, 1), ("d", 300), ("w", 0x5C, 1), ("d", 50), ("w", 0x5C, 0),
+         ("w", 2, (2 * A4) & 255), ("w", 3, (2 * A4) >> 8), ("w", 0x4C, 1), ("d", 300)]
+    p = spc(steps)
+    tmp = Path(tempfile.mkdtemp())
+    subprocess.run([cli, f"--log={tmp / 'l'}", "--seconds=2", str(p)], check=True)
+    d = analyse((tmp / "l").read_text(), p, 2.0)
+    assert [x[3] for x in d["notes"]] == [69, 81]
+    import numpy as np
+    for m in (0, 1):
+        subprocess.run([cli, "--seconds=1.2", f"--mask={m}", str(p), str(tmp / "o.wav")], check=True)
+        x = np.frombuffer((tmp / "o.wav").read_bytes()[44:], np.int16).reshape(-1, 2)[:, 0].astype(float)
+        for note in d["notes"]:
+            seg = x[int((note[1] + 0.1) * 44100):][:8192]
+            if m:
+                assert not seg.any()                       # voice 1 muted: silence
+            else:
+                f = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+                hz = np.argmax(f) * 44100 / len(seg)
+                assert abs(12 * math.log2(hz / 440) + 69 - note[3]) < 0.2, (hz, note)
+else:
+    print("spc2wav missing: skipped its part")
+print("spclog: ok")

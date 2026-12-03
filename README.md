@@ -25,7 +25,8 @@ Chromecast/DLNA-apparater i nätet (TV, nätverkshögtalare) eller via Subsonic-
 
 | Motor | Format |
 | --- | --- |
-| libgme | NSF/NSFE, GBS, SPC, HES, KSS, AY, SAP, GYM; VGM/VGZ med bara Sega-chip |
+| libgme | NSF/NSFE, GBS, HES, KSS, AY, SAP, GYM; VGM/VGZ med bara Sega-chip; SPC om spc2wav saknas |
+| spc2wav (egen) | SPC: blarggs SPC-emulator ur Game_Music_Emu (fäst version), med SNES:ens utgångsfilter (`spc_filter`) |
 | libvgm (vgm2wav) | VGM/VGZ med övriga chip (YM2151, OPN/OPL, OKI, NES, Game Boy …), S98, DRO |
 | libopenmpt | MOD, XM, IT, S3M, MPTM och ett 30-tal till |
 | vgmstream | ADX, HCA, BRSTM/BCSTM, AFC, AST, DSP, WEM, TXTP och hundratals till |
@@ -343,8 +344,12 @@ python3 tests/test_online.py
 python3 tests/test_vgmrips.py
 python3 tests/test_smspower.py
 python3 tests/test_spc.py
+python3 tests/test_spclog.py
 python3 tests/test_xsf.py
 ```
+
+spc2wav byggs lokalt med `make -C tools/spc2wav GME=<game-music-emu-checkout>`; med den i
+`PATH` provar `tests/test_spclog.py` även den riktiga.
 
 xsfplay byggs lokalt med `make -C tools/xsfplay` och sökvägar till kärnornas källkod (se
 `tools/xsfplay/Makefile`); `XSFPLAY=<binär> python3 tests/test_xsf.py` provar då den riktiga.
