@@ -101,7 +101,7 @@ class LibvgmEngine(Engine):
         """Channels and notes read from the VGM log (engines/vgmlog.py); None for chips
         without a decoder yet."""
         from .vgmlog import analyse
-        return analyse(path, seconds)
+        return analyse(path, seconds, self.rom_dirs)
 
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         want = frames / self.sample_rate
