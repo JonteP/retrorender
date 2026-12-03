@@ -94,9 +94,12 @@ assert abs(n[0][1] - 0.01) < 1e-3 and abs(n[0][1] + n[0][2] - 0.508) < 2e-3, n[0
 assert abs(n[1][1] - 0.6) < 1e-3 and n[1][1] + n[1][2] == 1.0
 assert d["instruments"][n[0][5]]["name"] == "Sample 0"
 
-# a key on while the voice's key-off bit is still set does not start it
+# a key on while the voice's key-off bit is still set does not start it, unless the driver
+# clears it right after (N-SPC: KON, then KOFF = 0 in the same tick)
 d = analyse(log(voice() + [(0.0, 0x5C, 1), (0.01, 0x4C, 1)]), p, 0.5)
 assert d["notes"] == []
+d = analyse(log(voice() + [(0.0, 0x5C, 1), (0.01, 0x4C, 1), (0.01 + 20e-6, 0x5C, 0)]), p, 0.5)
+assert len(d["notes"]) == 1 and abs(d["notes"][0][1] - 0.01) < 1e-3, d["notes"]
 
 # ADSR: instant attack, decay to sustain level 3 (0x400, -6 dB) at rate 16 (64 samples a
 # step), then sustain at rate 10 (256 samples a step); the line falls the whole time
