@@ -235,7 +235,7 @@ body = (opn_voice(0x56, 0, 1) + w1(0xA4, (4 << 3) | (fn >> 8)) + w1(0xA0, fn & 0
         + wait(44100) + w0(0x28, 0x04) + wait(4410))
 d = run({0x48: clk}, body)
 ids = [c["id"] for c in d["channels"]]
-assert ids == ["YM2608.0.12", "YM2608.0.3", "YM2608.0.6"], ids
+assert ids == ["YM2608.0.3", "YM2608.0.6", "YM2608.0.12"], ids
 by = {c["id"]: [n for n in d["notes"] if n[0] == i] for i, c in enumerate(d["channels"])}
 assert by["YM2608.0.3"][0][3] == 69, by
 (bd,) = by["YM2608.0.6"]
@@ -388,3 +388,17 @@ body = (w(0x30, 0x10) + w(0x10, fn & 0xFF) + w(0x20, 0x10 | (4 << 1) | (fn >> 8)
 (n,) = run({0x10: clk}, body)["notes"]
 assert abs(n[2] - 0.51) < 0.005 and all(abs(p[1]) < 0.1 for p in n[6]), n
 print("ok: retune in release")
+
+# channels grouped by chip, in the order the chips are read, numbers in order; each with
+# its chip's name as its group
+ay = lambda a, v: bytes([0xA0, a, v])                   # noqa: E731
+w = lambda a, v: bytes([0x51, a, v])                    # noqa: E731
+body = ay(0x07, 0x3E) + ay(0x00, 0xFE) + ay(0x08, 0x0C)
+for c in (0, 2, 1):
+    body += w(0x30 + c, 0x10) + w(0x10 + c, 0xAD) + w(0x20 + c, 0x18)
+body += w(0x16, 0x20) + w(0x26, 0x05) + w(0x0E, 0x30) + wait(4410)
+d = run({0x10: 3579545, 0x74: 1789772}, body)
+assert [(c["id"], c["group"]) for c in d["channels"]] == [
+    ("AY8910.0.0", "AY-3-8910"), ("YM2413.0.0", "YM2413"), ("YM2413.0.1", "YM2413"), ("YM2413.0.2", "YM2413"),
+    ("YM2413.0.9", "YM2413")], d["channels"]
+print("ok: groups")
