@@ -330,15 +330,20 @@ class FDS:
     7 halts, bit 6 stops the envelopes), $4089 master volume (bits 0-1); f = cpu * freq /
     2^22 (64-step wave). Volume: $4080 bit 7 sets the gain (bits 0-5) directly, else an
     envelope moves it by one (bit 6: up) every 8 * (speed + 1) * $408A CPU cycles, between
-    0 and 32."""
+    0 and 32. Instrument: the waveform ($4040-$407F, 64 steps), numbered as they appear."""
     MASTER = (1.0, 2 / 3, 1 / 2, 2 / 5)
 
     def __init__(self, n: Notes, cpu: int):
         self.n, self.cpu, self.last = n, cpu, None
         self.r = {0x408A: 0xE8}             # the BIOS's envelope speed
         self.gain, self.acc = 0, 0.0
+        self.wave = bytearray(64)
+        self.waves: dict = {}
 
     def write(self, t, a, v):
+        if 0x4040 <= a <= 0x407F:
+            self.wave[a - 0x4040] = v & 0x3F
+            return
         if a in (0x4080, 0x4082, 0x4083, 0x4089, 0x408A):
             self.r[a] = v
             if a == 0x4080 and v & 0x80:
@@ -362,8 +367,10 @@ class FDS:
         hi = self.r.get(0x4083, 0)
         freq = self.r.get(0x4082, 0) | (hi & 15) << 8
         gain = min(32, self.gain) / 32 * self.MASTER[self.r.get(0x4089, 0) & 3]
-        s = ((key_of(self.cpu * freq / (1 << 22)), max(1, round(127 * gain)), "Wave")
-             if freq and not hi & 0x80 and gain > 0 else (None, 0, ""))
+        s = (None, 0, "")
+        if freq and not hi & 0x80 and gain > 0:
+            w = self.waves.setdefault(bytes(self.wave), len(self.waves) + 1)   # (when it sounds)
+            s = (key_of(self.cpu * freq / (1 << 22)), max(1, round(127 * gain)), f"Wave {w}")
         if s != self.last:
             self.last = s
             self.n.set("FDS.0.5", "Wave", t, *s)
@@ -450,7 +457,7 @@ def analyse(log_text: str, path: Path, seconds: float) -> dict:
             vrc6.write(t, a, v)
         elif a in (0x9010, 0x9030):
             vrc7.bus(t, a, v)
-        elif 0x4080 <= a <= 0x408A:
+        elif 0x4040 <= a <= 0x408A:
             fds.write(t, a, v)
         elif a in (0x4800, 0xF800):
             n163.write(t, a, v)
