@@ -54,8 +54,11 @@ class LibvgmEngine(Engine):
 
     def __init__(self, sample_rate: int = 44100, cli: str = "vgm2wav",
                  args: list[str] | None = None, ffmpeg: str = "ffmpeg",
-                 cores: str | None = None):
+                 cores: str | None = None, meta_dir: str | None = None):
         self.sample_rate = sample_rate
+        # sample ROMs a chip needs and no VGM carries (the OPL4's yrw801.rom): vgm2wav
+        # opens them from its working folder, which is the first of these that exists
+        self.rom_dirs = [Path(meta_dir) / "roms", Path(meta_dir) / "bios"] if meta_dir else []
         self.cores = DEFAULT_CORES if cores is None else cores
         self.cli = shutil.which(cli)
         self.ffmpeg = shutil.which(ffmpeg)
@@ -105,14 +108,15 @@ class LibvgmEngine(Engine):
         loops = 1
         if track.loop_s:
             loops = max(1, math.ceil((want - (track.intro_s or 0)) / track.loop_s) + 1)
-        args = [a.format(**{"in": str(path), "loops": loops, "rate": self.sample_rate})
+        args = [a.format(**{"in": str(Path(path).resolve()), "loops": loops, "rate": self.sample_rate})
                 for a in self.args]
+        cwd = next((str(d) for d in self.rom_dirs if d.is_dir()), None)
         env = dict(os.environ, VGM2WAV_CORES=self.cores)
         mute = mute_env((track.extra or {}).get("mute"), self.cores)
         if mute:
             env["VGM2WAV_MUTE"] = mute
         p1 = subprocess.Popen([self.cli, *args], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, env=env)
+                              stderr=subprocess.PIPE, env=env, cwd=cwd)
         p2 = subprocess.Popen(
             [self.ffmpeg, "-v", "error", "-f", "wav", "-i", "pipe:0", "-ac", "2",
              "-ar", str(self.sample_rate), "-f", "s16le", "pipe:1"],
