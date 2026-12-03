@@ -8,8 +8,9 @@ MMC5 6-8, Sunsoft 5B 9-11, VRC6 12-14, VRC7 15-20, N163 21-28.
 
 The APU's own clocks (envelopes, length counters, the triangle's linear counter) run at
 240 Hz; they are stepped per play call (4 steps at 60 Hz). Writes inside a play call
-count at its start. The pulses' hardware sweep is not followed (pitch from the timer
-registers only).
+count at its start. The 2A03 pulses' sweep units run at their half frames: they move
+the pitch, and they silence a channel whose period is under 8 or would sweep past $7FF
+(even with the sweep off, which keeps most games out of the pulses' lowest octave).
 """
 from __future__ import annotations
 
@@ -67,24 +68,43 @@ def log_events(text: str, period: float):
 
 
 class Pulse:
-    """A 2A03 or MMC5 pulse: duty/envelope (reg 0), sweep (1, not followed), timer (2, and
-    3's low bits, with the length counter). f = cpu / (16 * (timer + 1))."""
+    """A 2A03 or MMC5 pulse: duty/envelope (reg 0), sweep (1: enable, divider period,
+    negate, shift; the MMC5's have none), timer (2, and 3's low bits, with the length
+    counter). f = cpu / (16 * (timer + 1)). Pulse 1's sweep negates in ones' complement
+    (one lower than pulse 2's)."""
     DUTY = ("12.5%", "25%", "50%", "75%")
 
-    def __init__(self, n: Notes, cpu: int, cid: str, name: str):
+    def __init__(self, n: Notes, cpu: int, cid: str, name: str, sweep: int = 0):
         self.n, self.cpu, self.cid, self.name = n, cpu, cid, name
+        self.sweep = sweep                  # 0 none (MMC5), 1 pulse 1, 2 pulse 2
         self.r = bytearray(4)
         self.enabled, self.length = False, 0
         self.env_start, self.env_vol, self.env_div = False, 0, 0
+        self.period = 0                     # the timer, as the sweep has moved it
+        self.sw_div, self.sw_reload = 0, False
         self.last = None
 
     def write(self, t, reg, v):
         self.r[reg] = v
-        if reg == 3:
+        if reg == 1:
+            self.sw_reload = True
+        elif reg == 2:
+            self.period = (self.period & 0x700) | v
+        elif reg == 3:
+            self.period = (self.period & 0xFF) | (v & 7) << 8
             if self.enabled:
                 self.length = LENGTHS[v >> 3]
             self.env_start = True
         self.update(t)
+
+    def _target(self):
+        change = self.period >> (self.r[1] & 7)
+        if self.r[1] & 0x08:
+            return self.period - change - (1 if self.sweep == 1 else 0)
+        return self.period + change
+
+    def muted(self):
+        return self.period < 8 or (self.sweep and self._target() > 0x7FF)
 
     def enable(self, t, on):
         self.enabled = on
@@ -108,13 +128,20 @@ class Pulse:
     def half(self):
         if self.length and not self.r[0] & 0x20:
             self.length -= 1
+        if self.sweep:
+            sw = self.r[1]
+            if self.sw_div == 0 and sw & 0x80 and sw & 7 and not self.muted():
+                self.period = max(0, self._target())
+            if self.sw_div == 0 or self.sw_reload:
+                self.sw_div, self.sw_reload = (sw >> 4) & 7, False
+            else:
+                self.sw_div -= 1
 
     def state(self):
         vol = self.r[0] & 15 if self.r[0] & 0x10 else self.env_vol
-        timer = self.r[2] | (self.r[3] & 7) << 8
-        if not self.length or timer < 8 or not vol:
+        if not self.length or self.muted() or not vol:
             return None, 0, ""
-        return key_of(self.cpu / (16 * (timer + 1))), round(vol * 127 / 15), "Pulse " + self.DUTY[self.r[0] >> 6]
+        return key_of(self.cpu / (16 * (self.period + 1))), round(vol * 127 / 15), "Pulse " + self.DUTY[self.r[0] >> 6]
 
     def update(self, t):
         s = self.state()
@@ -175,7 +202,7 @@ class APU:
 
     def __init__(self, n: Notes, cpu: int, shots: Shots):
         self.n, self.cpu, self.shots = n, cpu, shots
-        self.ch = [Pulse(n, cpu, "2A03.0.0", "Pulse 1"), Pulse(n, cpu, "2A03.0.1", "Pulse 2"),
+        self.ch = [Pulse(n, cpu, "2A03.0.0", "Pulse 1", 1), Pulse(n, cpu, "2A03.0.1", "Pulse 2", 2),
                    Triangle(n, cpu, "2A03.0.2", "Triangle"), Noise(n, cpu, "2A03.0.3", "Noise")]
         self.mmc5 = [Pulse(n, cpu, "MMC5.0.6", "Pulse 1"), Pulse(n, cpu, "MMC5.0.7", "Pulse 2")]
         self.dmc = bytearray(4)
@@ -297,26 +324,47 @@ class VRC7(YM2413):
 
 
 class FDS:
-    """The Famicom Disk System's wave channel: $4080 volume (bit 7: direct gain, else an
-    envelope, shown at full), $4082-$4083 frequency (12 bits; $4083 bit 7 halts),
-    $4089 master volume (bits 0-1); f = cpu * freq / 2^22 (64-step wave)."""
+    """The Famicom Disk System's wave channel: $4082-$4083 frequency (12 bits; $4083 bit
+    7 halts, bit 6 stops the envelopes), $4089 master volume (bits 0-1); f = cpu * freq /
+    2^22 (64-step wave). Volume: $4080 bit 7 sets the gain (bits 0-5) directly, else an
+    envelope moves it by one (bit 6: up) every 8 * (speed + 1) * $408A CPU cycles, between
+    0 and 32."""
     MASTER = (1.0, 2 / 3, 1 / 2, 2 / 5)
 
     def __init__(self, n: Notes, cpu: int):
-        self.n, self.cpu, self.r, self.last = n, cpu, {}, None
+        self.n, self.cpu, self.last = n, cpu, None
+        self.r = {0x408A: 0xE8}             # the BIOS's envelope speed
+        self.gain, self.acc = 0, 0.0
 
     def write(self, t, a, v):
-        if a in (0x4080, 0x4082, 0x4083, 0x4089):
+        if a in (0x4080, 0x4082, 0x4083, 0x4089, 0x408A):
             self.r[a] = v
-            vol, hi = self.r.get(0x4080, 0), self.r.get(0x4083, 0)
-            freq = self.r.get(0x4082, 0) | (hi & 15) << 8
-            gain = min(32, vol & 0x3F) / 32 if vol & 0x80 else 1.0
-            gain *= self.MASTER[self.r.get(0x4089, 0) & 3]
-            s = ((key_of(self.cpu * freq / (1 << 22)), max(1, round(127 * gain)), "Wave")
-                 if freq and not hi & 0x80 and gain > 0 else (None, 0, ""))
-            if s != self.last:
-                self.last = s
-                self.n.set("FDS.0.5", "Wave", t, *s)
+            if a == 0x4080 and v & 0x80:
+                self.gain = v & 0x3F
+            self.update(t)
+
+    def frame(self, t, dt):
+        """The envelope over dt seconds (a play call)."""
+        vol, hi, master = self.r.get(0x4080, 0), self.r.get(0x4083, 0), self.r[0x408A]
+        if vol & 0x80 or hi & 0x40 or not master:
+            self.acc = 0.0
+            return
+        self.acc += dt * self.cpu / (8 * ((vol & 0x3F) + 1) * master)
+        steps = int(self.acc)
+        if steps:
+            self.acc -= steps
+            self.gain = min(32, self.gain + steps) if vol & 0x40 else max(0, self.gain - steps)
+            self.update(t)
+
+    def update(self, t):
+        hi = self.r.get(0x4083, 0)
+        freq = self.r.get(0x4082, 0) | (hi & 15) << 8
+        gain = min(32, self.gain) / 32 * self.MASTER[self.r.get(0x4089, 0) & 3]
+        s = ((key_of(self.cpu * freq / (1 << 22)), max(1, round(127 * gain)), "Wave")
+             if freq and not hi & 0x80 and gain > 0 else (None, 0, ""))
+        if s != self.last:
+            self.last = s
+            self.n.set("FDS.0.5", "Wave", t, *s)
 
 
 class N163:
@@ -391,6 +439,7 @@ def analyse(log_text: str, path: Path, seconds: float) -> dict:
         if a < 0:
             if t > 0:                       # the clocks since the last play call
                 apu.frame(t, quarters)
+                fds.frame(t, period)
             vrc7.tick(t)
             shots.tick(t)
         elif 0x4000 <= a <= 0x4017 or 0x5000 <= a <= 0x5015:

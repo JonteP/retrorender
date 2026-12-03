@@ -81,5 +81,31 @@ key = {d["channels"][x[0]]["id"]: round(x[3]) for x in d["notes"]}
 assert key == {"VRC6.0.12": 69, "VRC6.0.14": 69, "VRC7.0.15": 76, "FDS.0.5": 69, "N163.0.21": 108, "5B.0.9": 57}, key
 assert d["instruments"][[x for x in d["notes"] if d["channels"][x[0]]["id"] == "VRC7.0.15"][0][5]]["name"] == "Instrument 3"
 
+# the sweep: pulse 1 swept up (negate, shift 3, divider 3) rises to silence by ~0.9 s,
+# as NSFPlay plays it (pitch at 0.3 s and 0.5 s measured there: 78.0 and 92.4)
+p = nsf()
+d = analyse(log([(0x4015, 0x01), (0x4000, 0xBF), (0x4001, 0xBB), (0x4002, 0xFD), (0x4003, 0x09)],
+                {n: [] for n in range(72)}), p, 1.2)
+
+
+def key_at(t):
+    return [x[3] for x in d["notes"] if x[1] - 1e-6 <= t < x[1] + x[2]][0]
+
+
+assert abs(key_at(0.3) - 78.0) < 0.5 and abs(key_at(0.5) - 92.4) < 0.5, d["notes"][:4]
+end = max(x[1] + x[2] for x in d["notes"])
+assert 0.88 < end < 0.94, end
+# ... and a period of $500 with the sweep off still mutes (its target, $A00, is past $7FF)
+d = analyse(log([(0x4015, 0x01), (0x4000, 0xBF), (0x4001, 0x00), (0x4002, 0x00), (0x4003, 0x0D)], {10: []}), p, 0.3)
+assert d["notes"] == [], d["notes"]
+
+# FDS envelope: gain 32 set directly, then down at speed 2 (with $408A = $E8): one step
+# every 8 * 3 * 232 CPU cycles, silent after ~0.1 s (NSFPlay: about 60% at 0.05 s)
+p = nsf(chips=0x04)
+d = analyse(log([(0x4080, 0xA0), (0x4082, 0x00), (0x4083, 0x04), (0x4080, 0x02)], {n: [] for n in range(20)}), p, 0.3)
+(n,) = d["notes"]
+lv = {round(q[0], 3): q[2] for q in n[6]}
+assert 0.08 < n[2] < 0.12 and 55 < [v for t, v in lv.items() if t <= 0.05][-1] < 75, n
+
 assert mask(["2A03.0.0", "VRC6.0.14", "N163.0.21", "x"]) == 1 | 1 << 14 | 1 << 21
 print("ok: nes")
