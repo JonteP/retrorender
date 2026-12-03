@@ -448,3 +448,33 @@ d = run({0x60: 33868800}, o4(1, 5, 1) + o4(0, 0x20, 0x21) + o4(0, 0x23, 0x21) + 
 assert [(c["id"], c["group"]) for c in d["channels"]] == [("YMF278B.0.S0", "OPL4")] and round(d["notes"][0][3]) == 69
 assert mute_env(["YMF278B.0.S0", "YMF278B.0.S18"]) == f"YMF278B.0=0/{1 | 1 << 18}"
 print("ok: wave chips")
+
+# OPL4 wavetable: a RAM sample (an 8-bit sine, 100 samples a period) played at octave/F-
+# number pairs; libvgm plays them at 44100 * 2^(oct-1) * (1024+F)/1024: keys measured there
+import math   # noqa: E402
+o4 = lambda p, a, v: bytes([0xD0, p, a, v])             # noqa: E731
+n_s = 10000
+smp = bytes((round(100 * math.sin(2 * math.pi * i / 100))) & 0xFF for i in range(n_s))
+
+
+def opl4(d1r=0, oct_=1, fn=0):
+    hdr = bytes([0x20, 0x01, 0x00, 0, 0, ((0x10000 - n_s) >> 8) & 255, (0x10000 - n_s) & 255,
+                 0x00, 0xF0 | d1r, 0xF0, 0xFF, 0x00])
+    ram = hdr + bytes(0x100 - len(hdr)) + smp
+    rom = bytes([0x67, 0x66, 0x84]) + struct.pack("<III", 9, 0x200000, 0) + b"\0"
+    blk = rom + bytes([0x67, 0x66, 0x87]) + struct.pack("<III", 8 + len(ram), 0x40000, 0) + ram
+    return (blk + o4(1, 5, 3) + o4(2, 2, 0x10) + o4(2, 0x50, 1) + o4(2, 0x20, 0x01 | ((fn & 0x7F) << 1))
+            + o4(2, 0x38, ((oct_ & 15) << 4) | (fn >> 7)) + o4(2, 0x08, 128) + o4(2, 0x68, 0x80))
+
+
+for (oc, fn), want in {(0, 0): 57.06, (1, 0): 69.03, (0, 512): 64.08, (-1, 0): 45.06}.items():
+    d = run({0x60: 33868800}, opl4(0, oc, fn) + wait(22050), 0.5)
+    (n,) = d["notes"]
+    assert d["channels"][0]["id"] == "YMF278B.0.0" and abs(n[3] - want) < 0.1, (oc, fn, n)
+    assert d["instruments"][n[5]]["name"] == "RAM wave 0"
+# decay 1 at rate 3 (no rate correction) to -24 dB in ~5.95 s, as libvgm plays it
+d = run({0x60: 33868800}, opl4(3) + b"".join(wait(44100) for _ in range(7)), 7.0)
+t24 = next(p[0] for p in d["notes"][0][6] if p[2] <= 127 // 2)
+assert 5.6 < t24 < 6.3, t24
+assert mute_env(["YMF278B.0.0", "YMF278B.0.23", "YMF278B.0.S1"]) == f"YMF278B.0={1 | 1 << 23}/2"
+print("ok: opl4 wave")

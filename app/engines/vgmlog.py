@@ -1714,6 +1714,207 @@ class OPL4FM(YMF262):
             super().write(t, port, a, v)
 
 
+def opl4_samples(mem, bits: int, start: int, length: int, loop: int, limit: int = 6000) -> list:
+    """An OPL4 sample as numbers: 8-bit, 12-bit (two in three bytes) or 16-bit (big-endian),
+    from memory address `start`, `length` samples, looping from `loop` (enough of the loop
+    repeated to fill `limit`)."""
+    def one(pos):
+        if bits == 0:
+            b = mem[(start + pos) & 0x3FFFFF]
+            return (b - 256 if b & 0x80 else b) << 8
+        if bits == 1:
+            a = (start + (pos >> 1) * 3) & 0x3FFFFF
+            v = (mem[a + 2] << 8) | ((mem[a + 1] & 0xF0)) if pos & 1 else (mem[a] << 8) | ((mem[a + 1] & 0x0F) << 4)
+        else:
+            a = (start + pos * 2) & 0x3FFFFF
+            v = (mem[a] << 8) | mem[a + 1]
+        return v - 65536 if v & 0x8000 else v
+    out, pos = [], 0
+    if length <= 0:
+        return out
+    while len(out) < limit:
+        out.append(one(pos))
+        pos += 1
+        if pos >= length:
+            if loop >= length:
+                break
+            pos = loop
+    return out
+
+
+class OPL4Wave(FM):
+    """The YMF278B's (OPL4's) wavetable part (VGM port 2): 24 sample voices. Writing a
+    voice's wave number (0x08+n, bit 8 in 0x20+n) loads the sample's 12-byte header from
+    memory (waves 0-383 from the ROM, the YRW801, from address 0; others from the RAM's table
+    at (register 2 bits 2-4) * 512 kB): its format, start, loop and end, and its envelope.
+    Pitch: octave (signed, 0x38+n bits 4-7) and F-number (10 bits); the sample plays at
+    44100 * 2^(oct - 1) * (1024 + F) / 1024 samples a second (as libvgm's openMSX core). A
+    note's key is that rate over the sample's own pitch period (found in its data, see
+    pitch_period), or relative (rate 44.1 kHz = C4) when the data has no clear pitch or is
+    missing (a ROM sample without the ROM). Level: total level (0x50+n, 0.375 dB steps)
+    and the envelope (attack, decay 1 to the decay level, decay 2, release: 4-bit rates
+    with a rate correction by octave, as the OPL's). Key on: 0x68+n bit 7 (bit 6: damp).
+    Memory comes from the VGM's data blocks (RAM; ROM if the file has it), the voices'
+    register uploads (3-6), and the ROM file if one is given."""
+    CHIP, NCH, SLOTS = "YMF278B", 24, 1
+    ATTACK_DIV, INSTANT_AR = 10.6, 60
+
+    def __init__(self, notes: Notes, inst: int, rom: bytes | None = None):
+        super().__init__(notes, inst, 0.0)
+        self.mem = bytearray(0x400000)          # 2 MB ROM, then the RAM
+        if rom:
+            self.mem[:min(len(rom), 0x200000)] = rom[:0x200000]
+        self.have_rom = bool(rom)
+        self.r = bytearray(256)
+        self.wave = [0] * 24
+        self.hdr: list = [None] * 24            # (bits, start, loop, length) of each voice's sample
+        self.periods: dict = {}
+        self.memadr = 0
+
+    def load(self, start: int, data: bytes, rom: bool):
+        """A VGM data block: the ROM (0x84) or RAM (0x87) image."""
+        base = 0 if rom else 0x200000
+        a = base + start
+        self.mem[a:a + len(data)] = data[:max(0, 0x400000 - a)]
+        if rom and data:
+            self.have_rom = True
+
+    def _speed(self, rate):
+        """As the OPL's, but at effective rate 4 a decay over the 96 dB takes about 94.9 s
+        (measured on libvgm's openMSX core, with and without rate correction)."""
+        if rate <= 0:
+            return 0.0
+        return 1023 / 94.9 * 2.0 ** ((rate >> 2) - 1) * (4 + (rate & 3)) / 4
+
+    def _oct_fn(self, c):
+        o = self.r[0x38 + c] >> 4
+        return (o - 16 if o & 8 else o), ((self.r[0x38 + c] & 7) << 7) | (self.r[0x20 + c] >> 1)
+
+    def _rates(self, c, slot):
+        o, fn = self._oct_fn(c)
+        rc = self.r[0xC8 + c] >> 4
+
+        def eff(v):
+            if not v:
+                return 0
+            if v == 15:
+                return 63
+            res = v * 4 + ((o + rc) * 2 + (1 if fn & 0x200 else 0) if rc != 15 else 0)
+            return max(0, min(63, res))
+        dl = self.r[0xB0 + c] >> 4
+        rr = eff(self.r[0xC8 + c] & 15)
+        if self.r[0x68 + c] & 0x40:                     # damp: a fast release
+            rr = 56
+        return (eff(self.r[0x98 + c] >> 4), eff(self.r[0x98 + c] & 15), eff(self.r[0xB0 + c] & 15),
+                rr, 1023.0 if dl == 15 else dl * 32.0)
+
+    def carrier_att(self, c):
+        return [self.eg[c][0][1] + (self.r[0x50 + c] >> 1) * 4]
+
+    def alg_fb(self, c):
+        return 0
+
+    def kc(self, c):
+        return 0
+
+    def _period(self, c):
+        h = self.hdr[c]
+        if h is None:
+            return None
+        if h not in self.periods:
+            bits, start, loop, length = h
+            if self.wave[c] < 384 and not self.have_rom:
+                self.periods[h] = None
+            else:
+                pcm = opl4_samples(self.mem, bits, start, length, loop)
+                self.periods[h] = pitch_period(pcm) if len(pcm) >= 256 else None
+        return self.periods[h]
+
+    def key(self, c):
+        o, fn = self._oct_fn(c)
+        if o == -8:
+            return None
+        rate = 44100 * 2.0 ** (o - 1) * (1024 + fn) / 1024
+        p = self._period(c)
+        k = key_of(rate / p) if p else 60 + 12 * math.log2(rate / 44100)
+        return max(0.0, min(127.0, k))
+
+    def _patch(self, c):
+        w = self.wave[c]
+        return f"ROM wave {w}" if w < 384 else f"RAM wave {w - 384}"
+
+    def cid(self, c):
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        return f"{self.CHIP}.{self.inst}.{c}", f"Wave {c + 1}{suffix}"
+
+    def _load_header(self, c):
+        w = self.wave[c]
+        hb = (self.r[2] >> 2) & 7
+        base = w * 12 if w < 384 or not hb else hb * 0x80000 + (w - 384) * 12
+        b = self.mem[base:base + 12]
+        start = ((b[0] & 0x3F) << 16) | (b[1] << 8) | b[2]
+        loop, end = (b[3] << 8) | b[4], (b[5] << 8) | b[6]
+        self.hdr[c] = (b[0] >> 6, start, loop, (0x10000 - end) & 0xFFFF or 0x10000)
+        for i, reg in zip(range(7, 12), (0x80, 0x98, 0xB0, 0xC8, 0xE0)):
+            self.r[reg + c] = b[i]                      # the header sets these registers
+        self.rates[c] = None
+
+    def write(self, t, a, v):
+        if a < 8:
+            self.r[a] = v
+            if a == 5:
+                self.memadr = ((self.r[3] & 0x3F) << 16) | (self.r[4] << 8) | v
+            elif a == 6:                                # memory upload
+                self.mem[self.memadr & 0x3FFFFF] = v
+                self.memadr += 1
+            return
+        if a >= 0xF8:
+            return
+        c, g = (a - 8) % 24, (a - 8) // 24
+        if g in (1, 2, 4, 6, 7, 8):                     # pitch (rate correction), damp, rates
+            self.rates_change(c, t)
+        self.r[a] = v
+        if g == 0:
+            self.wave[c] = (self.wave[c] & 0x100) | v
+            self._advance(c, t)
+            self._load_header(c)
+            if self.on[c]:                              # a new sample on a sounding voice
+                self.key_onoff(t, c, False)
+                self.key_onoff(t, c, True)
+        elif g == 1:
+            self.wave[c] = (self.wave[c] & 0xFF) | (v & 1) << 8
+            self.changed(t, c)
+        elif g == 4:
+            self.key_onoff(t, c, bool(v & 0x80))
+        elif g in (2, 3):
+            self.changed(t, c)
+
+
+class OPL4:
+    """The YMF278B (OPL4, MoonSound): FM part (ports 0-1, OPL4FM) and wavetable (port 2,
+    OPL4Wave), as one chip."""
+    CHIP = "YMF278B"
+
+    def __init__(self, notes: Notes, clock: int, inst: int, rom: bytes | None = None):
+        self.fm = OPL4FM(notes, clock, inst)
+        self.wave = OPL4Wave(notes, inst, rom)
+        self.inst = inst
+
+    def write(self, t, port, a, v):
+        if port < 2:
+            self.fm.write(t, port, a, v)
+        elif port == 2:
+            self.wave.write(t, a, v)
+
+    def tick(self, t):
+        self.fm.tick(t)
+        self.wave.tick(t)
+
+    def finish(self, t):
+        self.fm.finish(t)
+        self.wave.finish(t)
+
+
 # how a chip is named in the studio's channel groups (the ids keep libvgm's names)
 CHIP_LABEL = {"SN76496": "SN76489", "AY8910": "AY-3-8910", "NES_APU": "2A03", "GB_DMG": "Game Boy",
               "K051649": "SCC", "YMF278B": "OPL4"}
@@ -1738,15 +1939,16 @@ CHIPS = (
     (0x84, NESAPU, {0xB4: "bit7"}, {}),
     (0xA4, HuC6280, {0xB9: "bit7"}, {}),
     (0x9C, SCC, {0xD2: "bit7p"}, {}),
-    (0x60, OPL4FM, {0xD0: "bit7p"}, {}),
+    (0x60, OPL4, {0xD0: "bit7p"}, {}),
 )
 
 
 # VGM data block types with the delta-T ADPCM's sample memory
 ROM_BLOCKS = {0x81: YM2608, 0x83: YM2610, 0x88: Y8950}
+OPL4_BLOCKS = {0x84: True, 0x87: False}             # OPL4 ROM image / RAM image
 
 
-def analyse(path: Path, seconds: float) -> dict | None:
+def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
     """Channels and notes for the chips we can read; None if the file has none of them."""
     d = read(path)
     if d[:4] != b"Vgm ":
@@ -1769,6 +1971,11 @@ def analyse(path: Path, seconds: float) -> dict | None:
                 if 0x7A <= head_end and d[0x79] & 0x10:        # YM2149 with pin 26 low
                     ay_clock /= 2
                 chip = AY(notes, ay_clock, "AY8910", i)
+            elif cls is OPL4:
+                # the OPL4's sample ROM, if the user has it (vgm2wav plays with it too)
+                rom = next((f.read_bytes() for d in rom_dirs for f in [Path(d) / "yrw801.rom"]
+                            if f.is_file()), None)
+                chip = OPL4(notes, clock & 0x3FFFFFFF, i, rom)
             else:
                 # bit 31 is a variant flag (YM3438, YM2610B ...); NES APU (FDS) and SCC (SCC+)
                 # take it, the others not
@@ -1817,6 +2024,11 @@ def analyse(path: Path, seconds: float) -> dict | None:
             fm.dac_seek(t, struct.unpack_from("<I", a)[0])
         elif op == 0x67 and a[0] == 0x00:
             blocks.append(a[1])
+        elif op == 0x67 and a[0] in OPL4_BLOCKS and a[1] >= 8:
+            for c in chips:
+                if isinstance(c, OPL4) and c.inst == int(a[3]):
+                    start = struct.unpack_from("<I", d, a[2] + 4)[0]
+                    c.wave.load(start, d[a[2] + 8:a[2] + a[1]], OPL4_BLOCKS[a[0]])
         elif op == 0x67 and a[0] in ROM_BLOCKS and a[1] >= 8:
             cls, second = ROM_BLOCKS[a[0]], a[3]
             for c in chips:
