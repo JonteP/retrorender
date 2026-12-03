@@ -12,6 +12,7 @@ from .nsfplay import NsfplayEngine
 from .libvgm import LibvgmEngine
 from .openmpt import OpenmptEngine
 from .sidplay import SidplayEngine
+from .snesspc import SpcEngine
 from .vgmstream import VgmstreamEngine
 from .xsf import XsfEngine
 
@@ -34,6 +35,9 @@ class Registry:
         candidates: list[Engine] = [
             # NSF: NSFPlay renders, libgme reads the track list (first claim wins per extension)
             NsfplayEngine(sr, cli=eng.get("nsf2wav_cli", "nsf2wav"), prober=self.gme),
+            # SPC: our spc2wav (blargg's emulator with the SNES output filter), libgme's tags
+            SpcEngine(sr, cli=eng.get("spc2wav_cli", "spc2wav"), prober=self.gme,
+                      filter=bool(eng.get("spc_filter", True))),
             self.gme,
             self.libvgm,
             OpenmptEngine(sr),
