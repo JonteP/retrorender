@@ -4,8 +4,9 @@ A VGM is a log of writes to the sound chips with waits between them, so the musi
 be read straight from the file: walk the commands (following the loop), keep each chip's
 registers, and turn them into notes per channel. One decoder per chip family: the
 SN76489 PSG, the AY-3-8910/YM2149 PSG, Yamaha's OPN family (YM2612; YM2203, YM2608 and
-YM2610 with their SSG, rhythm and ADPCM parts), OPM (YM2151) and the OPL family (YM2413,
-YM3526, YM3812, Y8950, YMF262).
+YM2610 with their SSG, rhythm and ADPCM parts), OPM (YM2151), the OPL family (YM2413,
+YM3526, YM3812, Y8950, YMF262, and the YMF278B's FM part), the Game Boy, the NES APU (with
+engines/neslog.py), the HuC6280 and Konami's SCC.
 
 Channel ids are "<chip>.<instance>.<channel>" (e.g. "SN76496.0.2"), numbered as libvgm
 numbers them for its mute masks (see mute_env); "S<n>" is a channel of an OPN chip's
@@ -1381,8 +1382,341 @@ class YM2413(OPL):
                                fm_level(vols[k] * 3.0), name, length)
 
 
+class Timed:
+    """Hardware clocks at a fixed rate (Hz), stepped up to each command's time."""
+
+    def __init__(self, rate: float):
+        self.rate, self.next = rate, 1.0 / rate
+
+    def due(self, t: float):
+        """The times of the clocks up to t."""
+        while self.next <= t:
+            yield self.next
+            self.next += 1.0 / self.rate
+
+
+class GBDMG:
+    """The Game Boy's sound (VGM command 0xB3, register = $FF10 + n): two squares (the
+    first with a sweep), a wave channel and noise. Frequency x (11 bits): squares f =
+    131072 / (2048 - x), wave 65536 / (2048 - x). A trigger (NRx4 bit 7) starts a note;
+    the frame sequencer (512 Hz) runs the length counters (256 Hz), the sweep (128 Hz)
+    and the volume envelopes (64 Hz). Instruments: the squares' duty, the wave channel's
+    waveform (wave RAM, numbered), the noise's width."""
+    CHIP = "GB_DMG"
+    NAMES = ("Square 1", "Square 2", "Wave", "Noise")
+    DUTY = ("12.5%", "25%", "50%", "75%")
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.n, self.inst = notes, inst
+        self.r = bytearray(0x30)
+        self.on = [False] * 4
+        self.vol = [0] * 4
+        self.env = [0] * 4                  # envelope timer
+        self.length = [0] * 4
+        self.freq = [0] * 3
+        self.sw_timer, self.sw_on = 0, False
+        self.waves: dict = {}
+        self.clock = Timed(512)
+        self.step = 0
+        self.last = [None] * 4
+
+    def _reg(self, c, k):                   # NRc0..NRc4 -> register index
+        return 5 * c + k
+
+    def write(self, t, a, v):
+        if a >= 0x30:
+            return
+        self.r[a] = v
+        if a == 0x16 and not v & 0x80:       # power off
+            self.on = [False] * 4
+        c, k = divmod(a, 5)
+        if c < 4 and a < 0x14:
+            if k == 1:
+                self.length[c] = (256 if c == 2 else 64) - (v if c == 2 else v & 0x3F)
+            elif k == 2 and c != 2 and not v & 0xF8:
+                self.on[c] = False           # the DAC off
+            elif c == 2 and k == 0 and not v & 0x80:
+                self.on[c] = False
+            if c < 3 and k in (3, 4):
+                self.freq[c] = self.r[self._reg(c, 3)] | (self.r[self._reg(c, 4)] & 7) << 8
+            if k == 4 and v & 0x80:
+                self._trigger(c)
+        self.update(t)
+
+    def _trigger(self, c):
+        dac = self.r[0x0A] & 0x80 if c == 2 else self.r[self._reg(c, 2)] & 0xF8
+        self.on[c] = bool(dac)
+        if not self.length[c]:
+            self.length[c] = 256 if c == 2 else 64
+        if c != 2:
+            self.vol[c] = self.r[self._reg(c, 2)] >> 4
+            self.env[c] = self.r[self._reg(c, 2)] & 7
+        if c == 0:
+            p = (self.r[0] >> 4) & 7
+            self.sw_timer, self.sw_on = p or 8, bool(p or self.r[0] & 7)
+            if self.r[0] & 7 and self._sweep_target() > 2047:
+                self.on[0] = False
+
+    def _sweep_target(self):
+        f = self.freq[0]
+        d = f >> (self.r[0] & 7)
+        return f - d if self.r[0] & 8 else f + d
+
+    def tick(self, t):
+        for tt in self.clock.due(t):
+            self.step = (self.step + 1) & 7
+            if self.step % 2 == 0:                       # length: 256 Hz
+                for c in range(4):
+                    if self.r[self._reg(c, 4)] & 0x40 and self.length[c]:
+                        self.length[c] -= 1
+                        if not self.length[c]:
+                            self.on[c] = False
+            if self.step in (2, 6) and self.sw_on:       # sweep: 128 Hz
+                self.sw_timer -= 1
+                if self.sw_timer <= 0:
+                    p = (self.r[0] >> 4) & 7
+                    self.sw_timer = p or 8
+                    if p:
+                        new = self._sweep_target()
+                        if new > 2047:
+                            self.on[0] = False
+                        elif self.r[0] & 7:
+                            self.freq[0] = new
+                            if self._sweep_target() > 2047:
+                                self.on[0] = False
+            if self.step == 7:                           # envelopes: 64 Hz
+                for c in (0, 1, 3):
+                    nrx2 = self.r[self._reg(c, 2)]
+                    period = nrx2 & 7
+                    if period:
+                        self.env[c] -= 1
+                        if self.env[c] <= 0:
+                            self.env[c] = period
+                            if nrx2 & 8 and self.vol[c] < 15:
+                                self.vol[c] += 1
+                            elif not nrx2 & 8 and self.vol[c] > 0:
+                                self.vol[c] -= 1
+            self.update(tt)
+
+    def update(self, t):
+        for c in range(4):
+            s = (None, 0, "")
+            if self.on[c] and self.r[0x16] & 0x80:
+                if c < 2:
+                    x = self.freq[c]
+                    if self.vol[c] and x < 2047:
+                        s = (key_of(131072 / (2048 - x)), round(self.vol[c] * 127 / 15),
+                             "Square " + self.DUTY[self.r[self._reg(c, 1)] >> 6])
+                elif c == 2:
+                    level = (0, 1.0, 0.5, 0.25)[(self.r[0x0C] >> 5) & 3]
+                    x = self.freq[2]
+                    if level and x < 2047:
+                        w = self.waves.setdefault(bytes(self.r[0x20:0x30]), len(self.waves) + 1)
+                        s = (key_of(65536 / (2048 - x)), round(127 * level), f"Wave {w}")
+                else:
+                    nr43 = self.r[0x12]
+                    div = (nr43 & 7) or 0.5
+                    f = 524288 / div / 2 ** ((nr43 >> 4) + 1)
+                    if self.vol[c]:
+                        # a row per noise rate, low to high
+                        key = 30 + (math.log2(max(f, 2.0)) - 1) * 80 / 19
+                        s = (round(key, 1), round(self.vol[c] * 127 / 15), "Noise (short)" if nr43 & 8 else "Noise")
+            if s != self.last[c]:
+                self.last[c] = s
+                suffix = f" ({self.inst + 1})" if self.inst else ""
+                self.n.set(f"{self.CHIP}.{self.inst}.{c}", self.NAMES[c] + suffix, t, *s)
+
+    def finish(self, t):
+        self.tick(t)
+
+
+class HuC6280:
+    """The PC Engine's sound (VGM 0xB9): six wavetable channels (32 steps of 5 bits).
+    Register 0 selects the channel; per channel: 2/3 frequency (12 bits), f = clock / (32 *
+    freq); 4 on (bit 7), DDA (bit 6, direct sample output: not shown), volume (bits 0-4,
+    1.5 dB steps); 5 balance (left/right nibbles, 3 dB steps); 6 waveform data; 7 noise
+    (channels 5-6: bit 7 on, bits 0-4 rate). Register 1: the main balance. Instruments:
+    the waveforms, numbered."""
+    CHIP = "HuC6280"
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.n, self.inst, self.clock = notes, inst, clock or 3579545
+        self.sel = 0
+        self.ch = [dict(freq=0, ctrl=0, bal=0xFF, noise=0, wave=bytearray(32), wi=0) for _ in range(6)]
+        self.main = 0xFF
+        self.waves: dict = {}
+        self.last = [None] * 6
+
+    def write(self, t, a, v):
+        if a == 0:
+            self.sel = v & 7
+            return
+        if a == 1:
+            self.main = v
+            for c in range(6):
+                self.update(t, c)
+            return
+        if self.sel > 5:
+            return
+        ch = self.ch[self.sel]
+        if a == 2:
+            ch["freq"] = (ch["freq"] & 0xF00) | v
+        elif a == 3:
+            ch["freq"] = (ch["freq"] & 0xFF) | (v & 15) << 8
+        elif a == 4:
+            if ch["ctrl"] & 0x40 and not v & 0x80:
+                ch["wi"] = 0                       # (the write index resets)
+            ch["ctrl"] = v
+        elif a == 5:
+            ch["bal"] = v
+        elif a == 6:
+            if not ch["ctrl"] & 0x40:
+                ch["wave"][ch["wi"]] = v & 31
+                ch["wi"] = (ch["wi"] + 1) & 31
+        elif a == 7:
+            ch["noise"] = v
+        self.update(t, self.sel)
+
+    def update(self, t, c):
+        ch = self.ch[c]
+        s = (None, 0, "")
+        ctrl = ch["ctrl"]
+        if ctrl & 0x80 and not ctrl & 0x40 and ctrl & 31:
+            side = lambda x: max(x >> 4, x & 15)            # noqa: E731
+            att = (31 - (ctrl & 31)) * 1.5 + (15 - side(ch["bal"])) * 3 + (15 - side(self.main)) * 3
+            vel = fm_level(att)
+            if c >= 4 and ch["noise"] & 0x80:
+                nf = ch["noise"] & 31
+                s = (36 + nf * 2, max(1, vel), "Noise") if vel else s
+            elif ch["freq"] and vel:
+                w = self.waves.setdefault(bytes(ch["wave"]), len(self.waves) + 1)
+                s = (key_of(self.clock / (32 * ch["freq"])), vel, f"Wave {w}")
+        if s != self.last[c]:
+            self.last[c] = s
+            suffix = f" ({self.inst + 1})" if self.inst else ""
+            self.n.set(f"{self.CHIP}.{self.inst}.{c}", f"Channel {c + 1}{suffix}", t, *s)
+
+
+class SCC:
+    """Konami's SCC (K051649; SCC+ K052539: bit 31 of the clock), MSX: five wavetable
+    channels of 32 signed steps (the SCC's 4th and 5th share one). VGM 0xD2 pp aa dd:
+    port 0 waveform, 1 frequency (channel aa/2, low byte / high 4 bits), f = clock / (16 *
+    (freq + 1)) (the VGM's clock is half the MSX's 3.58 MHz), silent at 8 and below; 2 volume (4 bits); 3 keys on (bits 0-4); 4 the
+    SCC+'s 5th waveform. Instruments: the waveforms, numbered."""
+    CHIP = "K051649"
+    FLAG31 = True
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        self.n, self.inst = notes, inst
+        self.plus = bool(clock & 0x80000000)
+        self.clock = (clock & 0x7FFFFFFF) or 1789772
+        self.wave = [bytearray(32) for _ in range(5)]
+        self.freq, self.vol, self.keys = [0] * 5, [0] * 5, 0
+        self.waves: dict = {}
+        self.last = [None] * 5
+
+    def write(self, t, port, a, v):
+        if port == 0 and a < 0x80:
+            c = a >> 5
+            self.wave[c][a & 31] = v
+            if c == 3 and not self.plus:
+                self.wave[4][a & 31] = v
+        elif port == 4 and a < 0x20:
+            self.wave[4][a] = v
+        elif port == 1 and a < 10:
+            c = a >> 1
+            self.freq[c] = (self.freq[c] & 0xF00) | v if not a & 1 else (self.freq[c] & 0xFF) | (v & 15) << 8
+        elif port == 2 and a < 5:
+            self.vol[a] = v & 15
+        elif port == 3:
+            self.keys = v & 31
+        else:
+            return
+        for c in range(5):
+            self.update(t, c)
+
+    def update(self, t, c):
+        s = (None, 0, "")
+        if self.keys >> c & 1 and self.vol[c] and self.freq[c] > 8:
+            w = self.waves.setdefault(bytes(self.wave[c]), len(self.waves) + 1)
+            s = (key_of(self.clock / (16 * (self.freq[c] + 1))), round(self.vol[c] * 127 / 15), f"Wave {w}")
+        if s != self.last[c]:
+            self.last[c] = s
+            suffix = f" ({self.inst + 1})" if self.inst else ""
+            self.n.set(f"{self.CHIP}.{self.inst}.{c}", f"Channel {c + 1}{suffix}", t, *s)
+
+
+class NESAPU:
+    """The NES APU in a VGM (0xB4 aa dd: $4000 + aa for 00-1F, the FDS's $4080 + aa - 20
+    for 20-3E, $4023 for 3F, its wave RAM $4040 + aa - 40 for 40-7F), decoded as the NSF
+    view does (engines/neslog.py); the frame counter's clocks run at 240 Hz (PAL 200)."""
+    CHIP = "NES_APU"
+    FLAG31 = True
+
+    def __init__(self, notes: Notes, clock: int, inst: int):
+        from .neslog import APU, FDS
+        cpu = (clock & 0x7FFFFFFF) or 1789773
+        self.n, self.inst = notes, inst
+        self.shots = Shots(notes)
+        self.apu = APU(notes, cpu, self.shots, chip=self.CHIP)
+        for c in self.apu.ch:                   # (a VGM logs $4015 as written)
+            c.enabled = False
+        self.fds = FDS(notes, cpu, f"{self.CHIP}.0.5") if clock & 0x80000000 else None
+        self.clock = Timed(200 if cpu < 1700000 else 240)
+
+    def write(self, t, a, v):
+        if a < 0x20:
+            self.apu.write(t, 0x4000 + a, v)
+        elif self.fds is not None:
+            addr = 0x4023 if a == 0x3F else 0x4080 + a - 0x20 if a < 0x3F else 0x4040 + a - 0x40
+            self.fds.write(t, addr, v)
+
+    def tick(self, t):
+        for tt in self.clock.due(t):
+            self.apu.frame(tt, 1)
+            if self.fds is not None:
+                self.fds.frame(tt, 1.0 / self.clock.rate)
+        self.shots.tick(t)
+
+    def finish(self, t):
+        self.tick(t)
+        for cid in list(self.shots.open):
+            self.shots.stop(cid, t)
+
+
+class OPL4FM(YMF262):
+    """The YMF278B's (OPL4's) FM part: an OPL3, linked in libvgm (so muted by the second
+    mask: ids "S<n>", its rhythm sounds "S18"-"S22"). FM runs at clock / 684."""
+    CHIP = "YMF278B"
+
+    def __init__(self, notes, clock, inst):
+        super().__init__(notes, round((clock or 33868800) * 288 / 684), inst)
+
+    def cid(self, c):
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        return f"{self.CHIP}.{self.inst}.S{c}", f"FM {c + 1}{suffix}"
+
+    def _rhythm(self, t, v):
+        if not v & 0x20:
+            return
+        was = getattr(self, "_rh", 0)
+        self._rh = v & 0x1F
+        suffix = f" ({self.inst + 1})" if self.inst else ""
+        for k, (name, key, length, (ch, slot)) in enumerate(OPL_RHYTHM):
+            bit = 1 << (4 - k)
+            if v & bit and not was & bit:
+                att = (self.op(ch, slot, "tl") & 0x3F) * 0.75
+                self.shots.hit(f"{self.CHIP}.{self.inst}.S{18 + k}", f"Rhythm{suffix}", t, key,
+                               fm_level(att), name, length)
+
+    def write(self, t, port, a, v):
+        if port < 2:                            # port 2 is the wavetable (not read yet)
+            super().write(t, port, a, v)
+
+
 # how a chip is named in the studio's channel groups (the ids keep libvgm's names)
-CHIP_LABEL = {"SN76496": "SN76489", "AY8910": "AY-3-8910"}
+CHIP_LABEL = {"SN76496": "SN76489", "AY8910": "AY-3-8910", "NES_APU": "2A03", "GB_DMG": "Game Boy",
+              "K051649": "SCC", "YMF278B": "OPL4"}
 
 # chips read here: header clock offset, class, (command -> port) for the first chip and
 # for the second (dual chips: bit 30 of the clock)
@@ -1399,6 +1733,12 @@ CHIPS = (
     (0x54, YM3526, {0x5B: 0}, {0xAB: 0}),
     (0x58, Y8950, {0x5C: 0}, {0xAC: 0}),
     (0x5C, YMF262, {0x5E: 0, 0x5F: 1}, {0xAE: 0, 0xAF: 1}),
+    # these name the chip by bit 7 of the register (or port): (command, "bit7")
+    (0x80, GBDMG, {0xB3: "bit7"}, {}),
+    (0x84, NESAPU, {0xB4: "bit7"}, {}),
+    (0xA4, HuC6280, {0xB9: "bit7"}, {}),
+    (0x9C, SCC, {0xD2: "bit7p"}, {}),
+    (0x60, OPL4FM, {0xD0: "bit7p"}, {}),
 )
 
 
@@ -1430,7 +1770,9 @@ def analyse(path: Path, seconds: float) -> dict | None:
                     ay_clock /= 2
                 chip = AY(notes, ay_clock, "AY8910", i)
             else:
-                chip = cls(notes, clock & 0x3FFFFFFF, i)
+                # bit 31 is a variant flag (YM3438, YM2610B ...); NES APU (FDS) and SCC (SCC+)
+                # take it, the others not
+                chip = cls(notes, clock & (0xBFFFFFFF if getattr(cls, "FLAG31", False) else 0x3FFFFFFF), i)
             chips.append(chip)
             if cls is YM2612 and i == 0:
                 fm = chip
@@ -1438,6 +1780,11 @@ def analyse(path: Path, seconds: float) -> dict | None:
                 route[op] = (chip, port)
             if cls == "AY8910" and i == 1:
                 route[0xA0] = ("ay2", route[0xA0][0], chip)
+            for op, port in first.items():
+                if port in ("bit7", "bit7p"):
+                    prev = route.get(op)
+                    pair = prev[1] if prev and prev[0] in ("bit7", "bit7p") else []
+                    route[op] = (port, pair + [chip])
     if not chips:
         return None
     ticking = [c for c in chips if hasattr(c, "tick")]
@@ -1450,6 +1797,14 @@ def analyse(path: Path, seconds: float) -> dict | None:
         if r is not None:
             if r[0] == "ay2":                           # AY8910: bit 7 of the register = chip 2
                 (r[2] if a[0] & 0x80 else r[1]).write(t, a[0] & 0x7F, a[1])
+            elif r[0] == "bit7":                        # aa dd, bit 7 of aa: chip 2
+                c = r[1][1 if a[0] & 0x80 and len(r[1]) > 1 else 0]
+                if not (a[0] & 0x80 and len(r[1]) < 2):
+                    c.write(t, a[0] & 0x7F, a[1])
+            elif r[0] == "bit7p":                       # pp aa dd, bit 7 of pp: chip 2
+                c = r[1][1 if a[0] & 0x80 and len(r[1]) > 1 else 0]
+                if not (a[0] & 0x80 and len(r[1]) < 2):
+                    c.write(t, a[0] & 0x7F, a[1], a[2])
             elif isinstance(r[0], SN76489):
                 r[0].write(t, a[0])
             elif isinstance(r[0], (AY, YM2151, YM2413)):

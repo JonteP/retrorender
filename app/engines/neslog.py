@@ -200,10 +200,12 @@ class Noise(Pulse):
 class APU:
     """The 2A03 ($4000-$4017), and the MMC5's pulses ($5000-$5015) which work the same."""
 
-    def __init__(self, n: Notes, cpu: int, shots: Shots):
+    def __init__(self, n: Notes, cpu: int, shots: Shots, chip: str = "2A03"):
         self.n, self.cpu, self.shots = n, cpu, shots
-        self.ch = [Pulse(n, cpu, "2A03.0.0", "Pulse 1", 1), Pulse(n, cpu, "2A03.0.1", "Pulse 2", 2),
-                   Triangle(n, cpu, "2A03.0.2", "Triangle"), Noise(n, cpu, "2A03.0.3", "Noise")]
+        self.chip = chip                    # the ids' chip: "2A03" (NSF), "NES_APU" (VGM)
+        self.qn = 0                         # quarter frames so far (every second: a half)
+        self.ch = [Pulse(n, cpu, f"{chip}.0.0", "Pulse 1", 1), Pulse(n, cpu, f"{chip}.0.1", "Pulse 2", 2),
+                   Triangle(n, cpu, f"{chip}.0.2", "Triangle"), Noise(n, cpu, f"{chip}.0.3", "Noise")]
         self.mmc5 = [Pulse(n, cpu, "MMC5.0.6", "Pulse 1"), Pulse(n, cpu, "MMC5.0.7", "Pulse 2")]
         for c in self.ch:                   # an NSF player writes $4015 = $0F before init
             c.enabled = True
@@ -221,7 +223,7 @@ class APU:
                 c.enable(t, bool(v >> i & 1))
             if not v & 0x10:
                 if t < self.dmc_end:
-                    self.shots.stop("2A03.0.4", t)
+                    self.shots.stop(f"{self.chip}.0.4", t)
                 self.dmc_end = -1.0
             elif t >= self.dmc_end:                     # (a sounding sample goes on)
                 self._dmc(t)
@@ -238,14 +240,15 @@ class APU:
         length = None if loop else size * 8 / rate
         k = self.samples.setdefault((addr, size), len(self.samples))
         # each sample its own row (a drum map), at a key for its rate within the row
-        self.shots.hit("2A03.0.4", "DMC", t, 36 + k % 48, 110, f"Sample {k + 1}", length)
+        self.shots.hit(f"{self.chip}.0.4", "DMC", t, 36 + k % 48, 110, f"Sample {k + 1}", length)
         self.dmc_end = math.inf if loop else t + length
 
     def frame(self, t, quarters):
-        for q in range(quarters):
+        for _ in range(quarters):
+            self.qn += 1
             for c in self.ch + self.mmc5:
                 c.quarter()
-                if q % 2:
+                if self.qn % 2 == 0:
                     c.half()
         for c in self.ch + self.mmc5:
             c.update(t)
@@ -333,8 +336,8 @@ class FDS:
     0 and 32. Instrument: the waveform ($4040-$407F, 64 steps), numbered as they appear."""
     MASTER = (1.0, 2 / 3, 1 / 2, 2 / 5)
 
-    def __init__(self, n: Notes, cpu: int):
-        self.n, self.cpu, self.last = n, cpu, None
+    def __init__(self, n: Notes, cpu: int, cid: str = "FDS.0.5"):
+        self.n, self.cpu, self.last, self.cid = n, cpu, None, cid
         self.r = {0x408A: 0xE8}             # the BIOS's envelope speed
         self.gain, self.acc = 0, 0.0
         self.wave = bytearray(64)
@@ -373,7 +376,7 @@ class FDS:
             s = (key_of(self.cpu * freq / (1 << 22)), max(1, round(127 * gain)), f"Wave {w}")
         if s != self.last:
             self.last = s
-            self.n.set("FDS.0.5", "Wave", t, *s)
+            self.n.set(self.cid, "Wave", t, *s)
 
 
 class N163:
