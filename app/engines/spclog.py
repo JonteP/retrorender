@@ -27,6 +27,8 @@ CHIP = "S-DSP"
 CLOCK = 1024000                 # SPC700 clocks a second (the log's time unit)
 FS = 32000                      # the S-DSP's sample rate
 TICK = 1 / 60                   # how finely the view follows an envelope (s)
+KON_DELAY = 5 / 32000           # a key on starts this much later; a key-off bit still set
+                                # then stops it (a driver may clear KOFF right after KON)
 ENV_MAX = 0x7FF
 # how many samples between envelope steps, per rate (0 = never)
 RATES = (0, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80,
@@ -163,6 +165,7 @@ class SDSP:
         self.pitches = PitchCache()
         self.samples: dict = {}                    # (start, loop) -> (pcm, length)
         self.t = 0.0
+        self.pending: dict = {}                    # voice -> when its key on takes effect
         for v in range(8):                         # voices that sound in the snapshot
             envx = self.r[v * 16 + 8] & 0x7F
             if envx and not (self.r[0x5C] >> v) & 1:
@@ -276,12 +279,23 @@ class SDSP:
                 if abs(self.t / TICK - round(self.t / TICK)) < 1e-6:
                     self._show(self.t, v)
 
+    def _start_due(self, t):
+        """Key ons due by t: they start unless their key-off bit is set by then."""
+        for v, due in sorted(self.pending.items(), key=lambda x: x[1]):
+            if due <= t:
+                del self.pending[v]
+                self.advance(due)
+                if not (self.r[0x5C] >> v) & 1:
+                    self._key_on(due, v)
+
     def write(self, t, a, val):
+        if self.pending:
+            self._start_due(t)
         self.advance(t)
         if a == 0x4C:
             for v in range(8):
-                if (val >> v) & 1 and not (self.r[0x5C] >> v) & 1:
-                    self._key_on(t, v)
+                if (val >> v) & 1:
+                    self.pending[v] = t + KON_DELAY
             return
         self.r[a] = val
         if a == 0x5C:
@@ -309,6 +323,7 @@ class SDSP:
                     self._show(t, v)
 
     def finish(self, t):
+        self._start_due(t)
         self.advance(t)
         for v in range(8):
             self._stop(t, v)
