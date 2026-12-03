@@ -29,7 +29,8 @@ class Registry:
         self.vgm_mode = eng.get("vgm_engine", "auto")
         self.gme = GmeEngine(sr)
         self.libvgm = LibvgmEngine(sr, cli=eng.get("vgm2wav_cli", "vgm2wav"),
-                                   args=eng.get("vgm2wav_args"), cores=eng.get("vgm_cores"))
+                                   args=eng.get("vgm2wav_args"), cores=eng.get("vgm_cores"),
+                                   meta_dir=os.environ.get("RETRO_META", cfg.get("meta_dir", "/meta")))
         candidates: list[Engine] = [
             # NSF: NSFPlay renders, libgme reads the track list (first claim wins per extension)
             NsfplayEngine(sr, cli=eng.get("nsf2wav_cli", "nsf2wav"), prober=self.gme),
