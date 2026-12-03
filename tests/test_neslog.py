@@ -107,6 +107,16 @@ d = analyse(log([(0x4080, 0xA0), (0x4082, 0x00), (0x4083, 0x04), (0x4080, 0x02)]
 lv = {round(q[0], 3): q[2] for q in n[6]}
 assert 0.08 < n[2] < 0.12 and 55 < [v for t, v in lv.items() if t <= 0.05][-1] < 75, n
 
+# FDS: each waveform its own instrument, numbered as they appear (the same one again is
+# the same instrument)
+p = nsf(chips=0x04)
+sq = [(0x4040 + i, 63 if i < 32 else 0) for i in range(64)]
+saw = [(0x4040 + i, i) for i in range(64)]
+d = analyse(log([(0x4089, 0x80)] + sq + [(0x4089, 0x00), (0x4080, 0xA0), (0x4082, 0x00), (0x4083, 0x04)],
+                {5: [(0x4083, 0x80), (0x4089, 0x80)] + saw + [(0x4089, 0x00), (0x4083, 0x04)],
+                 10: [(0x4083, 0x80), (0x4089, 0x80)] + sq + [(0x4089, 0x00), (0x4083, 0x04)], 15: []}), p, 0.3)
+assert [d["instruments"][x[5]]["name"] for x in d["notes"]] == ["Wave 1", "Wave 2", "Wave 1"], d["instruments"]
+
 # no $4015 write at all (Dr. Mario): the NSF player has enabled the channels before init
 p = nsf()
 d = analyse(log([(0x4000, 0xBF), (0x4002, 0xFD), (0x4003, 0x08)], {10: []}), p, 0.3)
