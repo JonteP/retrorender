@@ -107,5 +107,10 @@ d = analyse(log([(0x4080, 0xA0), (0x4082, 0x00), (0x4083, 0x04), (0x4080, 0x02)]
 lv = {round(q[0], 3): q[2] for q in n[6]}
 assert 0.08 < n[2] < 0.12 and 55 < [v for t, v in lv.items() if t <= 0.05][-1] < 75, n
 
+# no $4015 write at all (Dr. Mario): the NSF player has enabled the channels before init
+p = nsf()
+d = analyse(log([(0x4000, 0xBF), (0x4002, 0xFD), (0x4003, 0x08)], {10: []}), p, 0.3)
+assert len(d["notes"]) == 1, d["notes"]
+
 assert mask(["2A03.0.0", "VRC6.0.14", "N163.0.21", "x"]) == 1 | 1 << 14 | 1 << 21
 print("ok: nes")

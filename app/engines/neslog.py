@@ -205,6 +205,8 @@ class APU:
         self.ch = [Pulse(n, cpu, "2A03.0.0", "Pulse 1", 1), Pulse(n, cpu, "2A03.0.1", "Pulse 2", 2),
                    Triangle(n, cpu, "2A03.0.2", "Triangle"), Noise(n, cpu, "2A03.0.3", "Noise")]
         self.mmc5 = [Pulse(n, cpu, "MMC5.0.6", "Pulse 1"), Pulse(n, cpu, "MMC5.0.7", "Pulse 2")]
+        for c in self.ch:                   # an NSF player writes $4015 = $0F before init
+            c.enabled = True
         self.dmc = bytearray(4)
         self.dmc_end = -1.0                 # when the sounding DMC sample ends (inf: loops)
         self.samples: dict = {}
