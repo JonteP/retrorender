@@ -1531,6 +1531,9 @@ async function viewLibrary(v, q) {
   const tracksCard = res.songs.length ? `<div class="card" style="margin:20px 0"><h2>Matching tracks</h2>
         ${trackTable(res.songs.slice(0, 30), { album: true })}
         ${res.songs.length > 30 ? `<p class="muted">Showing 30 of ${res.songs.length}${res.songs.length >= 200 ? "+" : ""}. Play all plays every match.</p>` : ""}</div>` : "";
+  // what is in the search field now: typing goes on while the results load
+  const live = document.activeElement && document.activeElement.id === "search" ? document.activeElement : null;
+  const liveVal = live ? live.value : null, liveAt = live ? live.selectionStart : 0;
   v.innerHTML = `
   <div class="lib">
     <aside class="side">
@@ -1573,8 +1576,14 @@ async function viewLibrary(v, q) {
   </div>`;
   // search as you type; the page is redrawn, so the field gets its focus back
   const s = $("#search");
-  if (searchFocus) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); searchFocus = false; }
   let typing = null;
+  if (searchFocus || live) {
+    if (liveVal !== null) s.value = liveVal;
+    s.focus();
+    const at = liveVal !== null ? liveAt : s.value.length;
+    s.setSelectionRange(at, at);
+    searchFocus = false;
+  }
   const go = () => {
     const p = new URLSearchParams(params), val = s.value.trim();
     if (val) p.set("q", val); else p.delete("q");
@@ -1583,6 +1592,7 @@ async function viewLibrary(v, q) {
     replaceHash("#/library" + (p.toString() ? "?" + p : ""));
   };
   s.oninput = () => { clearTimeout(typing); typing = setTimeout(go, 350); };
+  if (liveVal !== null && liveVal.trim() !== (q.get("q") || "")) s.oninput();   // typed while loading
   s.onkeydown = (e) => { if (e.key === "Enter") { clearTimeout(typing); go(); } };
   $("#searchIn").onchange = (e) => {
     const p = new URLSearchParams(params);
