@@ -83,6 +83,46 @@ ram = bytearray(0x10000)
 ram[0x400:0x400 + len(s)] = s
 assert brr_decode(bytes(ram), 0x400, 0x400, 4096)[1] == 64
 
+
+
+def brr_filtered(filt, period=48, periods=40, amp=0.6):
+    """A sine as BRR with one IIR filter (1-3) throughout: each nibble picked against the
+    decoder's own prediction (the S-DSP's integer filters), so it only decodes right if
+    the filters are right."""
+    xs = [amp * 16384 * math.sin(2 * math.pi * i / period) for i in range(period * periods)]
+    out, p1, p2, shift = bytearray(), 0, 0, 9
+    for b in range(len(xs) // 16):
+        out.append(shift << 4 | filt << 2 | (3 if b == len(xs) // 16 - 1 else 0))
+        nibs = []
+        for x in xs[b * 16:b * 16 + 16]:
+            best = None
+            for nib in range(-8, 8):                 # the nibble that decodes closest
+                s = (nib << shift) >> 1
+                q2 = p2 >> 1
+                if filt >= 2:
+                    s += p1 - q2
+                    s += (q2 >> 4) + ((p1 * -3) >> 6) if filt == 2 else ((p1 * -13) >> 7) + ((q2 * 3) >> 4)
+                else:
+                    s += (p1 >> 1) + ((-p1) >> 5)
+                s = max(-32768, min(32767, s))
+                s = ((s * 2) & 0xFFFF) - (0x10000 if (s * 2) & 0x8000 else 0)
+                if best is None or abs(s - 2 * x) < abs(best[1] - 2 * x):
+                    best = (nib, s)
+            nibs.append(best[0])
+            p2, p1 = p1, best[1]
+        out += bytes((nibs[i] & 15) << 4 | nibs[i + 1] & 15 for i in range(0, 16, 2))
+    return bytes(out)
+
+
+# BRR filters 1-3: the decoded sine has its period (48 samples) and its size
+for filt in (1, 2, 3):
+    ram = bytearray(0x10000)
+    s = brr_filtered(filt)
+    ram[0x400:0x400 + len(s)] = s
+    pcm, _ = brr_decode(bytes(ram), 0x400, 0x400, 1920)
+    assert abs(pitch_period(pcm) - 48) < 0.05, filt
+    assert 0.5 < max(abs(x) for x in pcm[200:]) / (0.6 * 32768) < 1.1, (filt, max(pcm))
+
 p = spc()
 # key on: A4; key off releases it (8 a sample: 0x7FF in 8 ms); an octave up after that
 d = analyse(log(voice() + [(0.01, 0x4C, 1), (0.5, 0x5C, 1), (0.6, 0x5C, 0),
@@ -93,6 +133,17 @@ assert [x[3] for x in n] == [69, 81] and n[0][4] == 127, n
 assert abs(n[0][1] - 0.01) < 1e-3 and abs(n[0][1] + n[0][2] - 0.508) < 2e-3, n[0]
 assert abs(n[1][1] - 0.6) < 1e-3 and n[1][1] + n[1][2] == 1.0
 assert d["instruments"][n[0][5]]["name"] == "Sample 0"
+assert d["instruments"][n[0][5]].get("pitched", True)            # a tone: drawn as one
+
+# a sample with no pitch of its own (noise): its instrument says so (the view outlines it)
+import random  # noqa: E402
+random.seed(1)
+noise = bytearray()
+for b in range(64):
+    noise.append(10 << 4 | (1 if b == 63 else 0))     # no loop: it would repeat
+    noise += bytes(random.randrange(256) for _ in range(8))
+d = analyse(log(voice() + [(0.0, 0x4C, 1)]), spc(samples=(bytes(noise),)), 0.5)
+assert d["instruments"][d["notes"][0][5]].get("pitched") is False, d["instruments"]
 
 # a key on while the voice's key-off bit is still set does not start it, unless the driver
 # clears it right after (N-SPC: KON, then KOFF = 0 in the same tick)
