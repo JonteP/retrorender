@@ -777,18 +777,25 @@ function studioFrame() {
     // when the next note on each channel starts (a short hit's pill stops before it)
     d._next = new Map(); const last = {};
     for (const x of d.notes) { if (last[x[0]]) d._next.set(last[x[0]], x[1]); last[x[0]] = x; }
-    d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0]; d._unp = [127, 0];
+    // tones: a key range per lane and one for the roll; sounds with no pitch: rows, one
+    // per sound and rate used, in order of rate with no gaps (a drum map), per lane and
+    // for the roll's band
+    d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0];
+    const rows = d.channels.map(() => new Set()), allRows = new Set();
+    const rk = (x) => `${String(Math.round(x[3])).padStart(3, "0")}|${x[5]}`;
     for (const x of d.notes) {
+      if (unp(x[5])) { rows[x[0]].add(rk(x)); allRows.add(rk(x)); continue; }
       let lo = x[3], hi = x[3];
       if (x[6]) for (const p of x[6]) { lo = Math.min(lo, Math.floor(x[3] + p[1])); hi = Math.max(hi, Math.ceil(x[3] + p[1])); }
       const r = d._rng[x[0]]; r[0] = Math.min(r[0], lo); r[1] = Math.max(r[1], hi);
-      const all = unp(x[5]) ? d._unp : d._all;
-      all[0] = Math.min(all[0], lo); all[1] = Math.max(all[1], hi);
+      d._all[0] = Math.min(d._all[0], lo); d._all[1] = Math.max(d._all[1], hi);
     }
+    const index = (set) => new Map([...set].sort().map((k, i) => [k, i]));
+    d._rows = rows.map(index); d._allRows = index(allRows); d._rk = rk;
   }
-  // the roll: the band below gets a row per key it uses (up to a quarter of the height)
-  const hasUnp = d._unp[0] <= d._unp[1], hasP = d._all[0] <= d._all[1];
-  const bandH = !hasUnp ? 0 : !hasP ? H : Math.min(H / 4, Math.max(24, (d._unp[1] - d._unp[0] + 1) * 6));
+  // the roll: the band below gets a row per sound (up to a quarter of the height)
+  const nb = d._allRows.size, hasP = d._all[0] <= d._all[1];
+  const bandH = !nb ? 0 : !hasP ? H : Math.min(H / 4, Math.max(24, nb * 6));
   const HP = H - bandH;
   const css = getComputedStyle(document.body);
   g.strokeStyle = css.getPropertyValue("--line") || "#333";
@@ -813,12 +820,24 @@ function studioFrame() {
     let yOf, h;
     const outline = unp(inst);
     if (lanes) {
-      const { top, h: lh } = L[c], [lo, hi] = d._rng[c], span = Math.max(1, hi - lo + 1), pad = 3;
-      h = Math.max(3, Math.min(12, (lh - 2 * pad) / span));
-      yOf = (k) => top + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
+      // a lane: its sounds with no pitch in a strip at the bottom (all of it if it has no
+      // tones), its tones above on their own key scale
+      const { top, h: lh } = L[c], [lo, hi] = d._rng[c], pad = 3, ur = d._rows[c];
+      const tones = lo <= hi, inner = lh - 2 * pad;
+      const strip = !ur.size ? 0 : !tones ? inner : Math.min(inner / 3, ur.size * 8);
+      if (outline) {
+        const row = ur.get(d._rk(x)), rh = strip / ur.size;
+        h = Math.max(3, Math.min(12, rh));
+        const y = top + pad + inner - (row + 1) * rh + (rh - h) / 2;
+        yOf = () => y;
+      } else {
+        const span = Math.max(1, hi - lo + 1), area = inner - strip;
+        h = Math.max(3, Math.min(12, area / span));
+        yOf = (k) => top + pad + (area - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
+      }
     } else if (outline) {
-      const [lo, hi] = d._unp; h = bandH / Math.max(1, hi - lo + 1);
-      yOf = (k) => H - (k - lo + 1) * h;
+      const rh = bandH / nb, y = H - (d._allRows.get(d._rk(x)) + 1) * rh;
+      h = rh; yOf = () => y;
     } else {
       const [lo, hi] = d._all; h = HP / Math.max(1, hi - lo + 1);
       yOf = (k) => HP - (k - lo + 1) * h;
