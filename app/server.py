@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.38.1"
+VERSION = "0.38.2"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -175,15 +175,31 @@ JOSHW.on_import = lambda rel: (GAIN.enqueue_dir(rel)
 
 
 _STUDIO: dict = {}                      # (path, index, mtime, size, seconds) -> analysis
+_STUDIO_LOCK = threading.Lock()
+_STUDIO_BUSY: dict = {}                 # key -> lock while it is being read
 
 
 def _studio_cached(path: str, index: int, mtime: float, size: int, seconds: float, eng, t):
+    """One analysis per track version; a request for one already being read (the view
+    reads the next track ahead) waits for it instead of reading it again."""
     key = (path, index, mtime, size, seconds)
-    if key not in _STUDIO:
-        if len(_STUDIO) >= 16:
-            _STUDIO.pop(next(iter(_STUDIO)))
-        _STUDIO[key] = eng.analyse(Path(path), t, seconds)
-    return _STUDIO[key]
+    with _STUDIO_LOCK:
+        lock = _STUDIO_BUSY.setdefault(key, threading.Lock())
+    try:
+        with lock:
+            with _STUDIO_LOCK:
+                if key in _STUDIO:
+                    return _STUDIO[key]
+            d = eng.analyse(Path(path), t, seconds)
+            with _STUDIO_LOCK:
+                if len(_STUDIO) >= 16:
+                    _STUDIO.pop(next(iter(_STUDIO)))
+                _STUDIO[key] = d
+            return d
+    finally:
+        with _STUDIO_LOCK:
+            if _STUDIO_BUSY.get(key) is lock and not lock.locked():
+                _STUDIO_BUSY.pop(key, None)
 
 
 def _song_id(p: Path, sub: int) -> str:

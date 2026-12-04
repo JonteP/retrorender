@@ -588,6 +588,10 @@ async function studioLoad(t) {
   } catch (e) {
     if (studio.song === t) { studio.data = { error: e.message }; studioDraw(); }
   }
+  // the next track in the queue gets read now (the server keeps it), so it starts at once
+  const next = queue[qi + 1] || (repeat === "all" ? queue[0] : null);
+  if (next && next !== t && next.file && studio.song === t)
+    fetch(`/studio?path=${encodeURIComponent(next.file)}&sub=${next.sub}`).catch(() => {});
 }
 // the panel grows upwards so every channel shows (at least 30 px a lane); from the
 // height the user set (or the default) for each track
