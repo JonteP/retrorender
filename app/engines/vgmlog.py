@@ -1988,6 +1988,23 @@ def _lin_level(x: float) -> int:
     return fm_level(-20 * math.log10(x)) if x > 0 else 0
 
 
+def pitch_glides(pcm, window: int) -> bool:
+    """Whether a sample's pitch slides as it plays (more than 4 % between stretches of
+    it): a tom or a kick drum, whose body sounds like a tone but falls. A drum, then,
+    not a note. Stretches with no clear pitch (the decay into noise) don't count; each is
+    `window` samples (a few periods)."""
+    x = list(pcm)
+    start = min(len(x) // 10, 1000)
+    found = [p for i in range(start, len(x) - window + 1, window // 2)
+             if (p := pitch_period(x[i:i + window]))]
+    if len(found) < 2:
+        return False
+    mid = sorted(found)[len(found) // 2]
+    # a stretch read an octave off (a strong overtone) is folded back, not a slide
+    found = [p / 2 if p > 1.8 * mid else p * 2 if p < 0.55 * mid else p for p in found]
+    return max(found) / min(found) > 1.04
+
+
 class PitchCache:
     """Sample pitch periods, found once per sample (see pitch_period)."""
 
@@ -1999,7 +2016,8 @@ class PitchCache:
         """The key a sample plays at `rate` samples/s: its pitch, or relative (`ref` = C4)."""
         if sid not in self.periods:
             data = pcm()
-            self.periods[sid] = pitch_period(data) if len(data) >= 256 else None
+            p = pitch_period(data) if len(data) >= 256 else None
+            self.periods[sid] = None if p and pitch_glides(data, max(512, int(4 * p))) else p
         p = self.periods[sid]
         if not p:
             self.unpitched.add(sid)
