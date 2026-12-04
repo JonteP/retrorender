@@ -523,6 +523,16 @@ body = (bytes([0x67, 0x66, 0xC0]) + struct.pack("<I", 2 + len(ram)) + struct.pac
 (n,) = notes_of(run_hdr({0x40: 12500000}, body, 1.1))
 assert n[0] == "RF5C68.0.0" and abs(n[1] - 63.79) < 0.1 and abs(n[3] - 1.0) < 0.01, n
 
+# a tom: a tone whose pitch falls 12 % as it plays has no pitch of its own (a drum); a
+# steady tone, even one read an octave off in places, keeps its pitch
+from engines.vgmlog import pitch_glides  # noqa: E402
+ph, tom = 0.0, []
+for i in range(6000):
+    ph += 2 * math.pi / (100 * (1 + 0.12 * i / 6000))
+    tom.append(100 * math.sin(ph))
+steady = [100 * math.sin(2 * math.pi * i / 100) + 60 * math.sin(4 * math.pi * i / 100) for i in range(6000)]
+assert pitch_glides(tom, 512) and not pitch_glides(steady, 512)
+
 # QSound: a signed sine, rate 0x1000 (24038 samples/s: 240 Hz), 16000 samples, no loop
 rom = bytes(int(100 * x) & 255 for x in sine)
 qs = lambda r, v: bytes([0xC4, v >> 8, v & 255, r])     # noqa: E731
