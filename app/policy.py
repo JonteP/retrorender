@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Iterator, Optional
 
 from engines.base import TrackInfo
 
@@ -90,6 +90,18 @@ def plan(track: TrackInfo, s: dict) -> Plan:
         return Plan(track.length_s, 0.0, "fixed length")
     t = min(max(s["default_s"], 0), mx) if mx > 0 else s["default_s"]
     return Plan(t, min(s["fade_s"], t / 2), "unknown length, default time")
+
+
+def loop_lead(skip: int, intro_s: Optional[float], loop_s: Optional[float], rate: int) -> int:
+    """Where to start a looping track's audio for a start `skip` frames in: a start in a
+    later pass of the loop is taken at the same place in the first one (the loop plays
+    the same data again), so less has to be rendered first."""
+    if not loop_s or loop_s <= 0:
+        return skip
+    intro, loop = int((intro_s or 0) * rate), int(round(loop_s * rate))
+    if loop <= 0 or skip < intro + loop:
+        return skip
+    return skip - (skip - intro) // loop * loop
 
 
 def skip_frames(chunks: Iterator[bytes], frames: int) -> Iterator[bytes]:

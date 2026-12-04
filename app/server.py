@@ -41,11 +41,11 @@ from catalog import Catalog, chips_for
 from online import Online
 from library import Library
 from meta import MetaStore
-from policy import plan, settings_for, shape, skip_frames
+from policy import loop_lead, plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.39.8"
+VERSION = "0.40.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -406,7 +406,8 @@ class Handler(BaseHTTPRequestHandler):
         total = int(pl.seconds * SAMPLE_RATE)
         # start=<seconds>: seeking. The track is rendered from the start and the part before
         # is thrown away (emulators cannot jump), so a late start takes a moment; engines
-        # with fast_seek run the part before the start without making sound.
+        # with fast_seek run the part before the start without making sound, and in those
+        # with loop_seek a start in a later loop is taken in the first one.
         try:
             skip = min(max(0, int(float(q.get("start", 0)) * SAMPLE_RATE)), max(0, total - SAMPLE_RATE))
         except ValueError:
@@ -423,8 +424,12 @@ class Handler(BaseHTTPRequestHandler):
                     t, extra=dict(t.extra or {}, start_s=skip / SAMPLE_RATE)), frames))
                 lead = 0
             else:
-                chunks = iter(eng.render(p, t, total))
-                lead = skip
+                # a looping track repeats itself after its intro, so a start in a later
+                # pass is played from the same place in the first one: less to run first
+                lead = loop_lead(skip, t.intro_s, t.loop_s, SAMPLE_RATE) \
+                    if getattr(eng, "loop_seek", False) else skip
+                run = total if lead == skip else lead + frames
+                chunks = iter(eng.render(p, t, run))
             first = next(chunks, b"")
             pcm = shape(skip_frames(itertools.chain([first], chunks), lead), frames,
                         min(frames, int(pl.fade_s * SAMPLE_RATE)))

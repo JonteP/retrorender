@@ -51,6 +51,7 @@ def mute_env(ids, cores: str = "") -> str:
 class LibvgmEngine(Engine):
     name = "libvgm"
     extensions = (".vgm", ".vgz", ".s98", ".dro")
+    loop_seek = True                # a loop plays the same data again (server: seeking)
 
     def __init__(self, sample_rate: int = 44100, cli: str = "vgm2wav",
                  args: list[str] | None = None, ffmpeg: str = "ffmpeg",
