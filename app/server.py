@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.39.4"
+VERSION = "0.39.5"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 

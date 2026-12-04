@@ -825,15 +825,18 @@ function studioFrame() {
       const { top, h: lh } = L[c], [lo, hi] = d._rng[c], pad = 3, ur = d._rows[c];
       const tones = lo <= hi, inner = lh - 2 * pad;
       const strip = !ur.size ? 0 : !tones ? inner : Math.min(inner / 3, ur.size * 8);
+      // the bar's full thickness is the same in every lane (a third of a lane, at most
+      // 12 px), so thickness compares levels across channels; where keys are close it
+      // overlaps the rows next to it (a channel plays one note at a time)
+      h = Math.max(3, Math.min(12, lh / 3));
+      const keep = (y) => Math.max(top + pad, Math.min(top + lh - pad - h, y));
       if (outline) {
         const row = ur.get(d._rk(x)), rh = strip / ur.size;
-        h = Math.max(3, Math.min(12, rh));
-        const y = top + pad + inner - (row + 1) * rh + (rh - h) / 2;
+        const y = keep(top + pad + inner - (row + 0.5) * rh - h / 2);
         yOf = () => y;
       } else {
         const span = Math.max(1, hi - lo + 1), area = inner - strip;
-        h = Math.max(3, Math.min(12, area / span));
-        yOf = (k) => top + pad + (area - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
+        yOf = (k) => keep(top + pad + (area - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5));
       }
     } else if (outline) {
       const rh = bandH / nb, y = H - (d._allRows.get(d._rk(x)) + 1) * rh;
