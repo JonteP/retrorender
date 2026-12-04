@@ -828,17 +828,35 @@ function studioFrame() {
     if (active) playing[c] = inst;
     const shade = studioShade(d, c, inst);
     g.fillStyle = `hsla(${hue(c) + shade.dh},65%,${(active ? 70 : 56) + shade.dl}%,${muted ? 0.18 : 0.9})`;
-    // a sound with no pitch is outlined: its top and bottom edges, closed at the ends
-    let cap = null;
+    // a sound with no pitch is outlined (rows too thin for that: filled): one rounded
+    // outline around the note's steps, drawn when the note is done
+    const ring = outline && h >= 4 ? [] : null;
     const bar = (xa, xb, k, lev) => {
-      const th = Math.max(outline ? Math.min(5, h) : 1.5, h * (0.25 + 0.75 * lev / 127));
+      const th = Math.max(ring ? Math.min(5, h) : 1.5, h * (0.25 + 0.75 * lev / 127));
       const y = yOf(k) + (h - th) / 2, w = Math.max(1, xb - xa);
-      if (!outline || th < 4) { g.fillRect(xa, y, w, th); return; }
-      g.fillRect(xa, y, w, 1.25); g.fillRect(xa, y + th - 1.25, w, 1.25);
-      if (!cap) g.fillRect(xa, y, 1.25, th);
-      cap = [xb, y, th];
+      if (ring) ring.push([xa, xa + w, y, th]); else g.fillRect(xa, y, w, th);
     };
-    const close = () => { if (outline && cap) g.fillRect(cap[0] - 1.25, cap[1], 1.25, cap[2]); };
+    const close = () => {
+      if (!ring || !ring.length) return;
+      const f = ring[0], l = ring[ring.length - 1];
+      l[1] = Math.max(l[1], f[0] + 2.5 * f[3]);                    // a short hit: a small pill
+      const r0 = Math.min(3, f[3] / 2, (f[1] - f[0]) / 2), r1 = Math.min(3, l[3] / 2, (l[1] - l[0]) / 2);
+      g.beginPath();
+      g.moveTo(f[0] + r0, f[2]);
+      ring.forEach(([xa, xb, y], i) => { if (i) g.lineTo(xa, y); if (i < ring.length - 1) g.lineTo(xb, y); });
+      g.arcTo(l[1], l[2], l[1], l[2] + l[3], r1);
+      g.arcTo(l[1], l[2] + l[3], l[0], l[2] + l[3], r1);
+      for (let i = ring.length - 1; i >= 0; i--) {
+        const [xa, xb, y, th] = ring[i];
+        if (i < ring.length - 1) g.lineTo(xb, y + th);
+        if (i) g.lineTo(xa, y + th);
+      }
+      g.arcTo(f[0], f[2] + f[3], f[0], f[2], r0);
+      g.arcTo(f[0], f[2], f[1], f[2], r0);
+      g.closePath();
+      g.strokeStyle = g.fillStyle; g.lineWidth = 1.25; g.stroke();
+      g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;          // a faint inside
+    };
     if (!line) {
       bar(x0, x1, key, vel); close();
       if (active) level[c] = Math.max(level[c], vel);
