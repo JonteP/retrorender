@@ -45,7 +45,7 @@ from policy import plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.38.0"
+VERSION = "0.38.1"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -375,17 +375,10 @@ class Handler(BaseHTTPRequestHandler):
         if not getattr(eng, "analyse", None):
             return self._json({"engine": eng.name, "supported": False})
         st = p.stat()
-        # upto=<seconds>: only the start, which is quick to read (the view asks for the
-        # rest next); the analysis takes time in proportion to the seconds read
-        total = round(pl.seconds, 2)
-        try:
-            upto = min(total, max(1.0, round(float(q.get("upto") or total))))
-        except ValueError:
-            upto = total
-        d = _studio_cached(str(p), t.index, st.st_mtime, st.st_size, upto, eng, t)
+        d = _studio_cached(str(p), t.index, st.st_mtime, st.st_size, round(pl.seconds, 2), eng, t)
         if d is None:                               # e.g. a VGM whose chips have no decoder yet
             return self._json({"engine": eng.name, "supported": False})
-        return self._json(dict(d, engine=eng.name, supported=True, partial=upto < total))
+        return self._json(dict(d, engine=eng.name, supported=True))
 
     def render(self, q, head: bool = False):
         p = self._resolve(q["path"])
