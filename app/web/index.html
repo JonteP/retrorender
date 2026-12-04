@@ -567,28 +567,26 @@ async function studioTrack(t) {
   studio.song = t; studio.data = null; studio.sel = new Set(); studio.solo = new Set();
   studioDraw();
   if (!t) return;
-  // first the next stretch from where it plays (quick), then the whole track
+  // the whole track at once (key ranges and channels from all of it); startLocal waits
+  studio.ready = studioLoad(t);
+  return studio.ready;
+}
+async function studioLoad(t) {
   const url = `/studio?path=${encodeURIComponent(t.file)}&sub=${t.sub}`;
   const take = async (q) => {
     const r = await fetch(url + q);
     const d = await r.json();
     if (studio.song !== t) return null;
     if (!r.ok) throw new Error(d.error || r.statusText);
-    // the channels shown follow their ids (a later part may bring new ones)
-    const old = studio.data && studio.data.channels ? studio.data.channels : null;
-    const sel = old ? new Set([...studio.sel].map((i) => old[i] && old[i].id)) : null;
     studio.data = d;
-    if (sel && d.channels) studio.sel = new Set(d.channels.map((c, i) => sel.has(c.id) ? i : -1).filter((i) => i >= 0));
-    if (!old || (d.channels && d.channels.length !== old.length)) studioFit();
+    studioFit();
     studioDraw();
     return d;
   };
   try {
-    const first = await take(`&upto=${Math.ceil(playPos() + 20)}`);
-    if (first && first.partial) await take("");
+    await take("");
   } catch (e) {
-    // keep a start already shown; only a track with nothing to show gets the error
-    if (studio.song === t && !(studio.data && studio.data.channels)) { studio.data = { error: e.message }; studioDraw(); }
+    if (studio.song === t) { studio.data = { error: e.message }; studioDraw(); }
   }
 }
 // the panel grows upwards so every channel shows (at least 30 px a lane); from the
@@ -922,10 +920,16 @@ $("#sCanvas").addEventListener("wheel", (e) => {
   });
   grip.ondblclick = () => { panel.style.removeProperty("height"); store.set("studio:h", 0); studioDraw(); };
 })();
+// the page gets room below for the panel, so it scrolls on its own above it
+new ResizeObserver(() => {
+  const p = $("#studio");
+  $("main").style.paddingBottom = p.hidden ? "" : (p.offsetHeight + $(".player").offsetHeight + 24) + "px";
+}).observe($("#studio"));
 window.addEventListener("resize", () => { if (!$("#studio").hidden) { $("#studio").style.bottom = $(".player").offsetHeight + "px"; studioDraw(); } });
 
 // this browser
 let localOffset = 0;            // a jump in the browser: the stream starts this far in
+let localStarts = 0;            // counts stream starts (a wait for the studio checks it)
 function startLocal(start = 0) {
   const a = $("#audio"), t = queue[qi];
   if (!t) return;
@@ -934,8 +938,15 @@ function startLocal(start = 0) {
   if (t.id !== playingId) for (const k of Object.keys(studioMute)) delete studioMute[k];
   const m = studioMuteList(t);
   a.src = t.render + (start ? `&start=${start.toFixed(1)}` : "")
-    + (m ? `&mute=${encodeURIComponent(m.join(","))}` : ""); a.play().catch(() => {});
+    + (m ? `&mute=${encodeURIComponent(m.join(","))}` : "");
+  const n = ++localStarts;
   setNow(t);
+  // with the studio open, the music waits for its view of the track (the stream loads
+  // meanwhile); a view that fails does not keep it from playing
+  if (!$("#studio").hidden && studio.song === t && !studio.data && studio.ready) {
+    a.preload = "auto"; a.load();
+    studio.ready.finally(() => { if (n === localStarts) a.play().catch(() => {}); });
+  } else a.play().catch(() => {});
 }
 // a track that cannot start: ask the server why instead of skipping on in silence
 $("#audio").addEventListener("error", async () => {
