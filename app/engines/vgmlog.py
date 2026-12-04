@@ -764,7 +764,7 @@ def pitch_period(pcm) -> float | None:
         return None
     seg = r[lag:hi]
     best = seg.max()
-    if best < 0.6:
+    if best < 0.5:
         return None
     k = lag + int(np.argmax(seg >= 0.9 * best))
     while k + 1 < hi and r[k + 1] > r[k]:            # to the top of that peak
