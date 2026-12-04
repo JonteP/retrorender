@@ -2261,8 +2261,13 @@ class QSound:
     CHIP = "QSound"
 
     def __init__(self, notes: Notes, clock: int, inst: int):
-        self.clock = clock or 60000000
+        # older VGMs give 4 MHz: libvgm runs them at 60 MHz (x15), with its fix-ups for
+        # how they key notes on (see cmd)
+        self.old = 0 < clock < 5000000
+        self.clock = clock * 15 if self.old else (clock or 60000000)
         self.fs = self.clock / 2496
+        self.addr = [0] * 16                   # old VGMs: the start address written last
+        self.keyed = [False] * 16
         self.r = [0] * 256
         self.bank = [0x8000] * 16
         self.v = SampleVoices(notes, self.CHIP, inst, 16, "Voice")
@@ -2303,28 +2308,39 @@ class QSound:
     def cmd(self, t, op, a):
         value, reg = a[0] << 8 | a[1], a[2]
         self.v.tick(t)
+        if self.old and reg < 0x80:
+            # as libvgm plays old VGMs: a start address is held, and written (keying the
+            # voice on) when the pitch goes from 0 to something, or the phase is written
+            v, k = reg >> 3, reg & 7
+            if k == 1:
+                self.addr[v] = value
+            elif k == 2 and not self.r[reg] and value or k == 3:
+                self._write(t, (v << 3) | 1, self.addr[v])
+        self._write(t, reg, value)
+
+    def _write(self, t, reg, value):
         self.r[reg] = value
         if reg >= 0x80:
             return
         v, k = reg >> 3, reg & 7
         if k == 0:
             self.bank[(v + 1) % 16] = value
-        elif k == 1:
+        elif k == 1:                            # the start address: (re)starts the voice
             self.start[v] = value
-            key, vel, inst, length = self._state(v)
+            self.keyed[v] = True
+            self._update(t, v, restart=True)
+        elif k in (2, 6):                       # rate, volume
+            self._update(t, v)
+
+    def _update(self, t, v, restart=False):
+        """A voice sounds once started, with a volume and a rate (at rate 0 it stands)."""
+        on = self.keyed[v] and self.r[8 * v + 6] and self.r[8 * v + 2]
+        key, vel, inst, length = self._state(v) if on else (None, 0, "", None)
+        if restart or not on:
             self.v.stop(t, v)
-            if self.r[8 * v + 6]:
-                self.v.start(t, v, key, vel, inst, length)
-        elif k == 6:
-            key, vel, inst, length = self._state(v)
-            if not value:
-                self.v.stop(t, v)
-            elif not self.v.playing[v]:
-                self.v.start(t, v, key, vel, inst, length)
-            else:
-                self.v.move(t, v, key, vel, inst)
-        elif k == 2 and self.v.playing[v]:
-            key, vel, inst, _ = self._state(v)
+        if on and not self.v.playing[v]:
+            self.v.start(t, v, key, vel, inst, length)
+        elif on:
             self.v.move(t, v, key, vel, inst)
 
     def tick(self, t):

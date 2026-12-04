@@ -530,6 +530,12 @@ body = (bytes([0x67, 0x66, 0x8F]) + struct.pack("<III", 8 + len(rom), 0x10000, 0
         + qs(2, 0x1000) + qs(5, 16000) + qs(6, 0x2000) + qs(1, 0) + wait(44100))
 (n,) = notes_of(run_hdr({0xB4: 60000000}, body, 1.0))
 assert n[0] == "QSound.0.0" and abs(n[1] - 58.52) < 0.1 and abs(n[3] - 16000 / 24038) < 0.01, n
+# the same in an older VGM (4 MHz clock, as libvgm: x15): the start address is held and
+# keys the voice on when the pitch goes from 0 to something
+body = (bytes([0x67, 0x66, 0x8F]) + struct.pack("<III", 8 + len(rom), 0x10000, 0) + rom + qs(15 * 8, 0x8000)
+        + qs(1, 0) + qs(5, 16000) + qs(6, 0x2000) + wait(441) + qs(2, 0x1000) + wait(44100))
+(n,) = notes_of(run_hdr({0xB4: 4000000}, body, 1.0))
+assert abs(n[1] - 58.52) < 0.1 and abs(n[3] - 16000 / 24038) < 0.01, n
 
 # OKIM6295: phrase 1 (4000 bytes of ADPCM: 8000 nibbles at 1 MHz / 165) on voices 1 and 2;
 # a stop for voice 4 leaves them
