@@ -43,3 +43,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ms.set_album_values("dir:g", {"fixed_s": None, "fade_s": None})
     assert tomllib.loads(p.read_text("utf-8"))["album"] == {"title": "Game"}
 print("ok")
+
+# seeking in a looping track: a start in a later pass is taken in the first one
+from policy import loop_lead  # noqa: E402
+assert loop_lead(5 * 100, 10.0, 60.0, 100) == 500               # in the intro
+assert loop_lead(65 * 100, 10.0, 60.0, 100) == 6500             # in the first pass
+assert loop_lead(77 * 100, 10.0, 60.0, 100) == 1700             # second pass: 17 s in
+assert loop_lead(197 * 100, 10.0, 60.0, 100) == 1700            # fourth pass
+assert loop_lead(77 * 100, 10.0, None, 100) == 7700             # no loop
+print("loop seek: ok")
