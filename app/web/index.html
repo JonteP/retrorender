@@ -859,10 +859,26 @@ function studioFrame() {
       g.arcTo(f[0], f[2] + f[3], f[0], f[2], r0);
       g.arcTo(f[0], f[2], f[1], f[2], r0);
       g.closePath();
-      // too short for an outline to read (hits close together): a filled dot
-      if (l[1] - f[0] < 2 * f[3]) { g.fill(); return; }
-      g.strokeStyle = g.fillStyle; g.lineWidth = 1.25; g.stroke();
-      g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;          // a faint inside
+      // a faint body (its length and level), and a zigzag through it: noise. The zigzag's
+      // points sit on the note's own grid and its jitter comes from the note's start, so
+      // it stays put as the view scrolls; it ramps in and out at the note's ends.
+      g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;
+      const end = l[1], step = 3, ramp = Math.min(6, (end - x0) / 3);
+      if (end - Math.max(f[0], x0) < 4) { g.fill(); return; }        // too short: a dot
+      const seed = Math.floor(st * 1000) * 7 + c;
+      let k = 0, first = true;
+      const jit = (i) => { const v = Math.sin((i + 1) * 12.9898 + seed * 78.233) * 43758.5453; return v - Math.floor(v); };
+      g.beginPath();
+      for (let i = Math.max(0, Math.floor((f[0] - x0) / step)); ; i++) {
+        const xx = Math.min(end, x0 + i * step);
+        while (k < ring.length - 1 && xx >= ring[k][1]) k++;
+        const [, , y, th] = ring[k];
+        const e = Math.max(0, Math.min(1, (xx - x0) / ramp, (end - xx) / ramp));
+        const yy = y + th / 2 + (th / 2) * e * (i % 2 ? 1 : -1) * (0.4 + 0.6 * jit(i));
+        if (first) { g.moveTo(xx, yy); first = false; } else g.lineTo(xx, yy);
+        if (xx >= end || xx > W) break;
+      }
+      g.strokeStyle = g.fillStyle; g.lineWidth = 1.25; g.lineJoin = "round"; g.stroke();
     };
     if (!line) {
       bar(x0, x1, key, vel); close();
