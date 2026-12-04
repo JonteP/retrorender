@@ -241,6 +241,10 @@ assert by["YM2608.0.3"][0][3] == 69, by
 (bd,) = by["YM2608.0.6"]
 assert bd[3] == 36 and bd[4] == 127 and abs(bd[2] - 0.3) < 0.01, bd
 assert d["instruments"][bd[5]]["name"] == "Bass drum"
+# no pitch of their own (drawn outlined): the rhythm hit; the FM note and the ADPCM sample
+# (a pitch is found in it) are tones
+assert d["instruments"][bd[5]].get("pitched") is False
+assert d["instruments"][by["YM2608.0.3"][0][5]].get("pitched", True)
 (pcm,) = by["YM2608.0.12"]                     # 256 x 32 bytes, 2 samples a byte, ~16 kHz
 assert abs(pcm[3] - 60) < 0.1 and abs(pcm[2] - 256 * 32 * 2 / (0x49BA / 65536 * clk / 144)) < 0.01, pcm
 
@@ -271,6 +275,7 @@ body = bytes([0xA0, 0x07, 0x2F, 0xA0, 0x06, 0x10, 0xA0, 0x09, 0x0C]) + wait(2205
 d = run({0x74: 1789772}, body)
 assert [(c["id"], c["name"]) for c in d["channels"]] == [("AY8910.0.1", "PSG B")], d["channels"]
 assert d["instruments"][d["notes"][0][5]]["name"] == "Noise" and d["notes"][0][4] == round(12 * 127 / 15)
+assert d["instruments"][d["notes"][0][5]].get("pitched") is False
 print("ok: yamaha")
 
 # ADPCM-B pitch from the sample data: a 440 Hz tone recorded at 16 kHz, played at 16 and
@@ -313,6 +318,7 @@ def play(start, end, rate):
 d = run({0x4C: 8000000}, blk + play(0, 15, 16000) + play(0, 15, 32000) + play(16, 31, 16000))
 keys = [round(n[3]) for n in d["notes"]]
 assert keys == [69, 81, 60], d["notes"]
+assert [d["instruments"][n[5]].get("pitched", True) for n in d["notes"]] == [True, True, False]
 print("ok: adpcm pitch")
 
 # a state of under a millisecond (period written in two halves) does not split a held

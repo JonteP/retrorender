@@ -51,12 +51,17 @@ def brr_decode(ram: bytes, start: int, loop: int, limit: int):
             for nib in (byte >> 4, byte & 0x0F):
                 s = nib - 16 if nib & 8 else nib
                 s = (s << shift) >> 1 if shift <= 12 else (-2048 if s < 0 else 0)
-                if filt == 1:
-                    s += p1 + ((-p1) >> 4)
-                elif filt == 2:
-                    s += 2 * p1 + ((-3 * p1) >> 5) - p2 + (p2 >> 4)
-                elif filt == 3:
-                    s += 2 * p1 + ((-13 * p1) >> 6) - p2 + ((3 * p2) >> 4)
+                # the filters as the S-DSP has them (snes_spc): p1, p2 are the stored
+                # (doubled) samples before this one
+                q2 = p2 >> 1
+                if filt >= 2:
+                    s += p1 - q2
+                    if filt == 2:
+                        s += (q2 >> 4) + ((p1 * -3) >> 6)
+                    else:
+                        s += ((p1 * -13) >> 7) + ((q2 * 3) >> 4)
+                elif filt == 1:
+                    s += (p1 >> 1) + ((-p1) >> 5)
                 s = max(-32768, min(32767, s))
                 s = ((s * 2) & 0xFFFF) - (0x10000 if (s * 2) & 0x8000 else 0)
                 p2, p1 = p1, s
@@ -237,6 +242,8 @@ class SDSP:
             rate = self._rate(v)
             key = self.pitches.key(sid, rate, lambda: self._brr(sid)[0], PITCH_REF) if rate else None
             inst = f"Sample {srcn}"
+            if sid in self.pitches.unpitched:
+                self.n.unpitched(inst)
         if key is None:
             vel = 0
         else:

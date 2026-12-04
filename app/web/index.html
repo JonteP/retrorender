@@ -770,16 +770,23 @@ function studioFrame() {
   const pos = playPos(), pps = W / studio.secs, px = W * 0.25;
   const t0 = pos - px / pps, t1 = pos + (W - px) / pps;
   const lanes = studio.view === "lanes", n = d.channels.length, L = studio.lanes || [];
-  // key ranges: per lane, or one for the roll
+  // key ranges: per lane, or for the roll one for the notes and one for the sounds with
+  // no pitch (drums, noise: a band of their own below, outlined)
+  const unp = (inst) => d.instruments[inst] && d.instruments[inst].pitched === false;
   if (!d._rng) {
-    d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0];
+    d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0]; d._unp = [127, 0];
     for (const x of d.notes) {
       let lo = x[3], hi = x[3];
       if (x[6]) for (const p of x[6]) { lo = Math.min(lo, Math.floor(x[3] + p[1])); hi = Math.max(hi, Math.ceil(x[3] + p[1])); }
       const r = d._rng[x[0]]; r[0] = Math.min(r[0], lo); r[1] = Math.max(r[1], hi);
-      d._all[0] = Math.min(d._all[0], lo); d._all[1] = Math.max(d._all[1], hi);
+      const all = unp(x[5]) ? d._unp : d._all;
+      all[0] = Math.min(all[0], lo); all[1] = Math.max(all[1], hi);
     }
   }
+  // the roll: the band below gets a row per key it uses (up to a quarter of the height)
+  const hasUnp = d._unp[0] <= d._unp[1], hasP = d._all[0] <= d._all[1];
+  const bandH = !hasUnp ? 0 : !hasP ? H : Math.min(H / 4, Math.max(24, (d._unp[1] - d._unp[0] + 1) * 6));
+  const HP = H - bandH;
   const css = getComputedStyle(document.body);
   g.strokeStyle = css.getPropertyValue("--line") || "#333";
   g.lineWidth = 1;
@@ -790,9 +797,10 @@ function studioFrame() {
     if (a.end) { g.fillStyle = g.strokeStyle; g.fillRect(0, a.top + a.h, W, b.top - a.top - a.h); }
   }
   else {
-    const [lo, hi] = d._all, kh = H / Math.max(1, hi - lo + 1);
+    const [lo, hi] = d._all, kh = HP / Math.max(1, hi - lo + 1);
     g.fillStyle = "rgba(255,255,255,.03)";
-    for (let k = lo; k <= hi; k++) if ([1, 3, 6, 8, 10].includes(k % 12)) g.fillRect(0, H - (k - lo + 1) * kh, W, kh);
+    if (hasP) for (let k = lo; k <= hi; k++) if ([1, 3, 6, 8, 10].includes(k % 12)) g.fillRect(0, HP - (k - lo + 1) * kh, W, kh);
+    if (bandH && hasP) { g.beginPath(); g.moveTo(0, HP + .5); g.lineTo(W, HP + .5); g.stroke(); }
   }
   const level = new Array(n).fill(0), playing = new Array(n).fill(-1);
   for (const x of d.notes) {
@@ -800,13 +808,17 @@ function studioFrame() {
     if (st > t1 || st + len < t0 || !studioShown(c)) continue;
     // y of a (fractional) key, and the full bar height
     let yOf, h;
+    const outline = unp(inst);
     if (lanes) {
       const { top, h: lh } = L[c], [lo, hi] = d._rng[c], span = Math.max(1, hi - lo + 1), pad = 3;
       h = Math.max(3, Math.min(12, (lh - 2 * pad) / span));
       yOf = (k) => top + pad + (lh - 2 * pad - h) * (span > 1 ? (hi - k) / (hi - lo) : 0.5);
-    } else {
-      const [lo, hi] = d._all; h = H / Math.max(1, hi - lo + 1);
+    } else if (outline) {
+      const [lo, hi] = d._unp; h = bandH / Math.max(1, hi - lo + 1);
       yOf = (k) => H - (k - lo + 1) * h;
+    } else {
+      const [lo, hi] = d._all; h = HP / Math.max(1, hi - lo + 1);
+      yOf = (k) => HP - (k - lo + 1) * h;
     }
     const x0 = px + (st - pos) * pps, x1 = x0 + Math.max(2, len * pps - 1);
     const active = st <= pos && pos < st + len;
@@ -816,12 +828,19 @@ function studioFrame() {
     if (active) playing[c] = inst;
     const shade = studioShade(d, c, inst);
     g.fillStyle = `hsla(${hue(c) + shade.dh},65%,${(active ? 70 : 56) + shade.dl}%,${muted ? 0.18 : 0.9})`;
+    // a sound with no pitch is outlined: its top and bottom edges, closed at the ends
+    let cap = null;
     const bar = (xa, xb, k, lev) => {
-      const th = Math.max(1.5, h * (0.25 + 0.75 * lev / 127));
-      g.fillRect(xa, yOf(k) + (h - th) / 2, Math.max(1, xb - xa), th);
+      const th = Math.max(outline ? Math.min(5, h) : 1.5, h * (0.25 + 0.75 * lev / 127));
+      const y = yOf(k) + (h - th) / 2, w = Math.max(1, xb - xa);
+      if (!outline || th < 4) { g.fillRect(xa, y, w, th); return; }
+      g.fillRect(xa, y, w, 1.25); g.fillRect(xa, y + th - 1.25, w, 1.25);
+      if (!cap) g.fillRect(xa, y, 1.25, th);
+      cap = [xb, y, th];
     };
+    const close = () => { if (outline && cap) g.fillRect(cap[0] - 1.25, cap[1], 1.25, cap[2]); };
     if (!line) {
-      bar(x0, x1, key, vel);
+      bar(x0, x1, key, vel); close();
       if (active) level[c] = Math.max(level[c], vel);
       continue;
     }
@@ -833,6 +852,7 @@ function studioFrame() {
       if (b < 0 || a > W) continue;
       bar(a, b, key + line[i][1], lev);
     }
+    close();
   }
   // picked-out lanes don't line up with the list: their names go in the lane
   if (lanes && studio.sel.size) {

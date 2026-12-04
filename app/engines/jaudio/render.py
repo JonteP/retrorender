@@ -342,15 +342,18 @@ def notes(data: bytes, version=2, seconds=180.0, bankset=None, held_mute=()) -> 
     def inst(track):
         bp = prog.get(track, (0, 0xF0))
         if bp not in inst_ix:
-            src = ""
+            src, drum = "", False
             if bankset is not None:
                 try:
                     hit = bankset.lookup(bp[0], bp[1], 60, 100)
                     src = Path(hit[2].aw).name if hit and getattr(hit[2], "aw", None) else ""
+                    drum = bool(hit) and getattr(hit[0], "perc", None) is not None
                 except Exception:           # noqa: BLE001 - only a label
                     pass
             inst_ix[bp] = len(insts)
             insts.append({"name": f"Bank {bp[0]} · Prog {bp[1]}", "source": src})
+            if drum:                        # a percussion map: keys pick drums
+                insts[-1]["pitched"] = False
         return inst_ix[bp]
 
     def new_note(track, t, key, vel):

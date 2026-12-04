@@ -107,6 +107,10 @@ def key_of(freq: float) -> float:
     return 69 + 12 * math.log2(freq / 440.0) if freq > 0 else -1.0
 
 
+# instruments that are noise by name (any chip); "Periodic noise" is a tone (bass)
+UNPITCHED_PREFIXES = ("Noise", "White noise")
+
+
 class Notes:
     """Collects what each channel sounds like over time (set() by the decoders) and turns
     it into notes at the end (result()).
@@ -137,7 +141,15 @@ class Notes:
         if name not in self.inst_ix:
             self.inst_ix[name] = len(self.insts)
             self.insts.append({"name": name, "source": ""})
+            if name.startswith(UNPITCHED_PREFIXES):
+                self.insts[-1]["pitched"] = False
         return self.inst_ix[name]
+
+    def unpitched(self, name: str):
+        """An instrument with no pitch of its own (a drum, noise, a sample with no clear
+        period): its "key" says which sound, or how bright, not a note. The view draws
+        it apart (outlined; in the roll, a band of its own)."""
+        self.insts[self.inst(name)]["pitched"] = False
 
     def set(self, cid: str, name: str, t: float, key: float | None, vel: int, inst: str,
             strike: bool | None = None):
@@ -685,8 +697,10 @@ class Shots:
         self.open: dict = {}                # cid -> (name, start, end or None)
 
     def hit(self, cid: str, name: str, t: float, key: float, vel: int, inst: str,
-            length_s: float | None):
+            length_s: float | None, pitched: bool = False):
         self.stop(cid, t)
+        if not pitched:
+            self.n.unpitched(inst)                  # drums, drum samples: a drum map
         self.n.set(cid, name, t, key, max(1, vel), inst, strike=True)
         self.open[cid] = (name, t, t + length_s if length_s else None)
 
@@ -820,7 +834,9 @@ class ADPCM:
                 a0, b0 = self._span()
                 length = None if v & 0x10 or not rate else 2 * (b0 - a0) / rate
                 inst = f"{self.name} sample {self.samples[start] + 1}"
-                self.s.hit(self.cid, self.name, t, self._key(rate), self._vel(), inst, length)
+                key = self._key(rate)
+                self.s.hit(self.cid, self.name, t, key, self._vel(), inst, length,
+                           pitched=self.periods.get(self._span()) is not None)
                 self.playing = inst
             elif self.playing:
                 self.s.stop(self.cid, t)
@@ -877,6 +893,7 @@ class YM2612(OPN):
         k = self.samples[sample]
         cid, name = self.cid(6)
         # each sample its own row, so drums read like a drum map
+        self.n.unpitched(f"Sample {k + 1}")
         self.n.set(cid, name, t, 36 + (k % 48), 110, f"Sample {k + 1}", strike=True)
         self.dac_key = (sample, t)
         self.dac_last = t
@@ -1837,6 +1854,8 @@ class OPL4Wave(FM):
             return None
         rate = 44100 * 2.0 ** (o - 1) * (1024 + fn) / 1024
         p = self._period(c)
+        if not p and self.hdr[c] is not None:
+            self.n.unpitched(self._patch(c))       # a drum wave: no pitch of its own
         k = key_of(rate / p) if p else 60 + 12 * math.log2(rate / 44100)
         return max(0.0, min(127.0, k))
 
@@ -1974,6 +1993,7 @@ class PitchCache:
 
     def __init__(self):
         self.periods: dict = {}
+        self.unpitched: set = set()          # samples with no period found
 
     def key(self, sid, rate: float, pcm, ref: float) -> float:
         """The key a sample plays at `rate` samples/s: its pitch, or relative (`ref` = C4)."""
@@ -1981,6 +2001,8 @@ class PitchCache:
             data = pcm()
             self.periods[sid] = pitch_period(data) if len(data) >= 256 else None
         p = self.periods[sid]
+        if not p:
+            self.unpitched.add(sid)
         if not rate:
             return 60.0
         return key_of(rate / p) if p else 60 + 12 * math.log2(rate / ref)
@@ -2047,6 +2069,7 @@ class OKIM6295:
                 if v >> (4 + k) & 1 and not self.v.playing[k] and start < stop:
                     att = self.ATTEN[v & 15] if (v & 15) < 9 else None
                     vel = fm_level(att) if att is not None else 0
+                    self.v.n.unpitched(f"Phrase {self.command}")       # each phrase a row
                     self.v.start(t, k, 24 + self.command % 96, vel, f"Phrase {self.command}",
                                  2 * (stop - start + 1) / rate)
             self.command = -1
@@ -2108,6 +2131,8 @@ class SegaPCM:
                 a += 1
             return out
         key = self.pitch.key((off, start, end), rate, pcm, self.clock / 128)
+        if (off, start, end) in self.pitch.unpitched:
+            self.v.n.unpitched(f"Sample {off + start:06X}")
         return key, vel, f"Sample {off + start:06X}", (None if not r[0x86 + 8 * v] & 2 else
                                                          (end - start) / rate if rate else None)
 
@@ -2184,6 +2209,8 @@ class RF5C68:
                 a += 1
             return out
         key = self.pitch.key(start, rate, pcm, self.clock / 384)
+        if start in self.pitch.unpitched:
+            self.v.n.unpitched(f"Sample {start:04X}")
         return key, vel, f"Sample {start:04X}"
 
     def cmd(self, t, op, a):
@@ -2268,6 +2295,8 @@ class QSound:
                 a += 1
             return out
         key = self.pitch.key((bank, start, end), rate, pcm, self.fs)
+        if (bank, start, end) in self.pitch.unpitched:
+            self.v.n.unpitched(f"Sample {bank | start:06X}")
         length = None if loop else ((end - start) / rate if rate and end > start else None)
         return key, vel, f"Sample {bank | start:06X}", length
 
