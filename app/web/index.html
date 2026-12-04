@@ -1655,7 +1655,8 @@ async function playOnline(rid, { pin = false, play = true } = {}) {
       const id = r.albums[0].id;
       if (play) playList(await albumTracks(id));
       else toast(`“${name}” is in the library`);
-      if (location.hash === `#/online/${rid}`) { location.hash = "#/album/" + id; waitForCover(id); }
+      // the download page becomes the album (not a new page): ← then goes back past it
+      if (location.hash === `#/online/${rid}`) { replaceHash("#/album/" + id); waitForCover(id); }
       return;
     }
     if (r.online.state === "error") return toast(`Download failed: ${r.online.error || ""}`, true);
