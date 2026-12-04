@@ -774,6 +774,9 @@ function studioFrame() {
   // no pitch (drums, noise: a band of their own below, outlined)
   const unp = (inst) => d.instruments[inst] && d.instruments[inst].pitched === false;
   if (!d._rng) {
+    // when the next note on each channel starts (a short hit's pill stops before it)
+    d._next = new Map(); const last = {};
+    for (const x of d.notes) { if (last[x[0]]) d._next.set(last[x[0]], x[1]); last[x[0]] = x; }
     d._rng = d.channels.map(() => [127, 0]); d._all = [127, 0]; d._unp = [127, 0];
     for (const x of d.notes) {
       let lo = x[3], hi = x[3];
@@ -839,7 +842,9 @@ function studioFrame() {
     const close = () => {
       if (!ring || !ring.length) return;
       const f = ring[0], l = ring[ring.length - 1];
-      l[1] = Math.max(l[1], f[0] + 2.5 * f[3]);                    // a short hit: a small pill
+      // a short hit: a small pill, but not into the next note
+      const nx = d._next.has(x) ? px + (d._next.get(x) - pos) * pps - 2 : Infinity;
+      l[1] = Math.max(l[1], Math.min(f[0] + 2.5 * f[3], nx));
       const r0 = Math.min(3, f[3] / 2, (f[1] - f[0]) / 2), r1 = Math.min(3, l[3] / 2, (l[1] - l[0]) / 2);
       g.beginPath();
       g.moveTo(f[0] + r0, f[2]);
@@ -854,6 +859,8 @@ function studioFrame() {
       g.arcTo(f[0], f[2] + f[3], f[0], f[2], r0);
       g.arcTo(f[0], f[2], f[1], f[2], r0);
       g.closePath();
+      // too short for an outline to read (hits close together): a filled dot
+      if (l[1] - f[0] < 2 * f[3]) { g.fill(); return; }
       g.strokeStyle = g.fillStyle; g.lineWidth = 1.25; g.stroke();
       g.globalAlpha = 0.25; g.fill(); g.globalAlpha = 1;          // a faint inside
     };
