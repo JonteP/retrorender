@@ -174,7 +174,8 @@
   .studio .seg button.on { color: var(--accent); border-color: var(--accent); position: relative; }
   .studio .seg button:not(:first-child):not(:last-child) { border-radius: 0; margin-left: -1px; min-width: 44px; }
   .studio .sbody { flex: 1; overflow-y: auto; min-height: 0; }
-  .studio .sgrid { display: grid; grid-template-columns: var(--chw, 230px) 1fr; min-height: 100%; }
+  .studio .sgrid { display: grid; grid-template-columns: var(--chw, 230px) var(--wvw, 0px) 1fr; min-height: 100%; }
+  .studio #sWaves { width: 100%; border-right: 1px solid var(--line); }
   .studio .schans { position: relative; }
   .studio .sresize { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 1; }
   .studio .sresize:hover, .studio .sresize.on { background: var(--accent); opacity: .35; }
@@ -192,9 +193,6 @@
   .studio .schans.compact .ghead { font-size: 10px; color: var(--muted); padding: 4px 8px 2px; border-bottom: 1px solid var(--line); }
   .studio .sch .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .studio .sch .nm small { color: var(--muted); }
-  /* the playing instrument's waveform */
-  .studio .sch canvas.wv { width: 32px; height: 14px; flex: none; }
-  .studio .schans.compact .sch canvas.wv { display: none; }
   /* channel settings: pan (a dot on a short line), echo (lit when on) */
   .studio .sch .fx { display: flex; align-items: center; gap: 4px; flex: none; }
   .studio .sch .pan { width: 16px; height: 8px; position: relative; }
@@ -338,7 +336,7 @@
     <button id="sClose" title="Close">▼</button>
   </div>
   <div class="sbody" id="sBody">
-    <div class="sgrid" id="sGrid"><div class="schans"><div id="sChans"></div><div class="sresize" id="sResize" title="Drag to resize"></div></div><canvas id="sCanvas"></canvas></div>
+    <div class="sgrid" id="sGrid"><div class="schans"><div id="sChans"></div><div class="sresize" id="sResize" title="Drag to resize"></div></div><canvas id="sWaves"></canvas><canvas id="sCanvas"></canvas></div>
   </div>
 </section>
 <div class="player">
@@ -667,12 +665,18 @@ function studioDraw() {
       ${focus ? "" : `style="height:${studio.lanes[i].h}px"`} title="${esc(c.name + (tip ? "\n" + tip : ""))}">
       <span class="sw ${muted ? "off" : ""}" style="--c:hsl(${hue(i)},65%,60%)" title="Mute / unmute"></span>
       <span class="nm">${esc(c.name)} <small>${esc(label)}</small></span>
-      <canvas class="wv" width="64" height="28" data-i="${inst ? insts[0] : ""}"></canvas>
       <span class="fx">${d._fxc && d._fxc.pan[i] ? '<span class="pan" title="Pan"><i></i></span>' : ""}${
         d._fxc && d._fxc.echo[i] ? '<span class="echo" title="Echo">)))</span>' : ""}</span>
       <span class="lvl"><i></i></span>
       <button class="solo ${solo ? "on" : ""}" title="Solo: hear and show only this (and other soloed channels)">S</button></div>`;
   });
+  // the waveform column: as wide as about two lane heights, when there is something to show
+  if (!d._first) {
+    d._first = d.channels.map((c, i) => { const n = d.notes.find((x) => x[0] === i); return n ? n[5] : -1; });
+    d._last = d.channels.map(() => null);
+  }
+  const shapes = lanes && d.instruments.some((x) => x.wave || x.env);
+  $("#sGrid").style.setProperty("--wvw", shapes ? Math.round(Math.max(44, Math.min(160, studio.laneH * 1.8))) + "px" : "0px");
   const box = list.parentElement;
   box.classList.toggle("compact", focus);
   box.style.maxHeight = focus ? avail + "px" : "";
@@ -691,8 +695,6 @@ function studioDraw() {
   } else list.innerHTML = rows.join("");
   list.querySelectorAll(".sch").forEach((row) => {
     const i = +row.dataset.i;
-    const wv = row.querySelector("canvas.wv");
-    if (wv && wv.dataset.i !== "") studioWave(wv, d.instruments[+wv.dataset.i], i);
     row.querySelector(".sw").onclick = (e) => { e.stopPropagation(); studioToggleMute(i); };
     row.querySelector(".solo").onclick = (e) => { e.stopPropagation(); studioToggleSolo(i); };
     // click: show only this channel (again: all); Ctrl/Cmd/Shift-click or a long press:
@@ -721,26 +723,42 @@ function studioDraw() {
 }
 // an instrument's waveform in a channel's row: two periods ("wave"), or a sample's
 // outline when it has no pitch ("env"); nothing for those with neither (FM, noise)
-function studioWave(cv, inst, c) {
-  const g = cv.getContext("2d"), W = cv.width, H = cv.height;
-  g.clearRect(0, 0, W, H);
+function studioWave(g, inst, c, X, Y, W, H) {
   const w = inst && (inst.wave || inst.env);
-  cv.title = inst ? inst.name : "";
   if (!w) return;
   g.strokeStyle = g.fillStyle = `hsl(${hue(c)},65%,62%)`;
-  g.lineWidth = 2; g.lineJoin = "round";
-  const x = (k) => 1 + (W - 2) * k / (w.length - 1);
+  g.lineWidth = Math.max(1.25, Math.min(2, H / 20)); g.lineJoin = "round";
+  const x = (k) => X + W * k / (w.length - 1), mid = Y + H / 2, amp = H / 2;
   if (inst.wave) {
     g.beginPath();
-    w.forEach((v, k) => { const y = H / 2 - (H / 2 - 2) * v / 100; k ? g.lineTo(x(k), y) : g.moveTo(x(k), y); });
+    w.forEach((v, k) => { const y = mid - amp * v / 100; k ? g.lineTo(x(k), y) : g.moveTo(x(k), y); });
     g.stroke();
   } else {
     g.globalAlpha = 0.8;
     g.beginPath();
-    w.forEach((v, k) => g.lineTo(x(k), H / 2 - (H / 2 - 1) * v / 100));
-    for (let k = w.length - 1; k >= 0; k--) g.lineTo(x(k), H / 2 + (H / 2 - 1) * w[k] / 100);
+    w.forEach((v, k) => g.lineTo(x(k), mid - amp * v / 100));
+    for (let k = w.length - 1; k >= 0; k--) g.lineTo(x(k), mid + amp * w[k] / 100);
     g.closePath(); g.fill(); g.globalAlpha = 1;
   }
+}
+// the waveform column: each lane's playing (or first) instrument, as big as the lane
+function studioWaves(d, playing) {
+  const cv = $("#sWaves");
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = $("#sCanvas").clientHeight;
+  if (!W) return;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + "px";
+  }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  (studio.lanes || []).forEach((r, i) => {
+    if (!r) return;
+    if (playing[i] >= 0) d._last[i] = playing[i];        // between notes: the last one
+    const k = d._last[i] != null ? d._last[i] : d._first[i];
+    const pad = Math.max(3, r.h * 0.15);
+    if (k != null && k >= 0) studioWave(g, d.instruments[k], i, 6, r.top + pad, W - 12, r.h - 2 * pad);
+  });
 }
 // show only channel i, or (add) toggle it among the ones shown; the last one taken away,
 // or a click on the only one shown, shows all again
@@ -977,6 +995,7 @@ function studioFrame() {
   }
   g.fillStyle = css.getPropertyValue("--accent") || "#f5b942";
   g.fillRect(px, 0, 1.5, H);
+  if (lanes) studioWaves(d, playing);
   document.querySelectorAll("#sChans .sch").forEach((row) => {
     const i = +row.dataset.i;
     const b = row.querySelector(".lvl i");
@@ -998,11 +1017,7 @@ function studioFrame() {
       sm.dataset.i = playing[i];
       sm.textContent = d.instruments[playing[i]].name;
     }
-    const wv = row.querySelector("canvas.wv");
-    if (wv && playing[i] >= 0 && wv.dataset.i !== String(playing[i])) {
-      wv.dataset.i = playing[i];
-      studioWave(wv, d.instruments[playing[i]], i);
-    }
+
   });
 }
 function studioOpen(on) {
