@@ -175,7 +175,9 @@
   .studio .seg button:not(:first-child):not(:last-child) { border-radius: 0; margin-left: -1px; min-width: 44px; }
   .studio .sbody { flex: 1; overflow-y: auto; min-height: 0; }
   .studio .sgrid { display: grid; grid-template-columns: var(--chw, 230px) var(--wvw, 0px) 1fr; min-height: 100%; }
-  .studio .swaves { position: relative; border-right: 1px solid var(--line); min-width: 0; }
+  .studio .swaves { position: relative; border-right: 1px solid var(--line); min-width: 0; overflow: hidden; }
+  .studio .swaves.none { border-right: 0; }
+  .studio .swaves.none .sresize { display: none; }
   .studio #sWaves { width: 100%; display: block; }
   .studio .schans { position: relative; }
   .studio .sresize { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 1; }
@@ -680,7 +682,8 @@ function studioDraw() {
   // (a width dragged by hand stays; else about two lane heights)
   const wvw = store.get("studio:wvw", 0) || Math.round(Math.max(44, Math.min(160, studio.laneH * 1.8)));
   $("#sGrid").style.setProperty("--wvw", shapes ? wvw + "px" : "0px");
-  $(".swaves").style.display = shapes ? "" : "none";
+  // (not hidden: the grid's columns would shift, the notes falling into this one)
+  $(".swaves").classList.toggle("none", !shapes);
   const box = list.parentElement;
   box.classList.toggle("compact", focus);
   box.style.maxHeight = focus ? avail + "px" : "";
