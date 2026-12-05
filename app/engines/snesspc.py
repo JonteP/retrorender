@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterator, Optional
 
-from .base import Engine, EngineError, TrackInfo
+from .base import Engine, EngineError, TrackInfo, small_pipe
 
 
 class SpcEngine(Engine):
@@ -50,15 +50,23 @@ class SpcEngine(Engine):
                 raise EngineError(f"spc2wav: {r.stderr.decode('utf-8', 'replace').strip()[:300] or 'no register log'}")
             return analyse(log.read_text(errors="replace"), path, seconds)
 
+    def mute_spec(self, ids) -> str:
+        from .spclog import mask
+        return str(mask(ids))
+
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         from .spclog import mask
         args = [self.cli, f"--seconds={frames / self.sample_rate + 0.05:.3f}", f"--rate={self.sample_rate}"]
         m = mask((track.extra or {}).get("mute"))
         if m:
             args.append(f"--mask={m}")              # voices muted in the studio view
+        if (track.extra or {}).get("mute_file"):
+            args.append(f"--mute-file={track.extra['mute_file']}")     # changed while playing
         if self.filter:
             args.append("--filter")
         p = subprocess.Popen(args + [str(path), "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if (track.extra or {}).get("mute_file"):
+            small_pipe(p.stdout)
         try:
             head = p.stdout.read(44)
             if len(head) < 44 or head[:4] != b"RIFF":
@@ -66,7 +74,7 @@ class SpcEngine(Engine):
                 raise EngineError(f"spc2wav: {err[:300] or 'no audio'}")
             left = frames * 4
             while left > 0:
-                b = p.stdout.read(min(65536, left))
+                b = p.stdout.read(min(16384, left))
                 if not b:
                     break
                 yield b

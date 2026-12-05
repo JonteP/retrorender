@@ -23,7 +23,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 # This build may fail without failing the image: libvgm then shows as missing in
 # /health, and VGM files fall back to libgme where it can play them.
-# Pinned; our patch lets vgm2wav pick the emulation core per chip (VGM2WAV_CORES).
+# Pinned; our patch lets vgm2wav pick the emulation core per chip (VGM2WAV_CORES), mute
+# channels (VGM2WAV_MUTE, and VGM2WAV_MUTE_FILE while playing), and keeps a muted QSound
+# voice running so it is in step when unmuted.
 COPY tools/libvgm/vgm2wav-cores.patch /vgm2wav-cores.patch
 RUN mkdir -p /out/bin /out/lib \
     && mkdir /src && cd /src && git init -q \
@@ -40,7 +42,7 @@ RUN mkdir -p /out/bin /out/lib \
 # xsfplay: our CLI around the xSF emulator cores (tools/xsfplay). Every core is pinned to a
 # commit so a change upstream cannot break or silently change playback.
 # NSFPlay's nsf2wav (contrib/), pinned, with our patch: an explicit length wins over the
-# file's, NSF2WAV_MASK mutes channels and NSF2WAV_LOG logs the register writes (studio
+# file's, NSF2WAV_MASK mutes channels (NSF2WAV_MASK_FILE while playing) and NSF2WAV_LOG logs the register writes (studio
 # view). Like libvgm, a failed build leaves NSF to libgme instead of failing the image.
 FROM debian:bookworm-slim AS nsfplay
 RUN apt-get update && apt-get install -y --no-install-recommends \

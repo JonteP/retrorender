@@ -833,6 +833,13 @@ async function studioSetMute(ids) {
     try { await post(`outputs/${encodeURIComponent(target)}/mute`, { value: { song: t.id, mute: studioMuteList(t) || [] } }); pollRemote(); }
     catch (e) { toast(e.message, true); }
   } else if ($("#audio").src) {
+    // a live stream takes the change while it plays; otherwise it starts again
+    if (localLive && localLive.id === t.id) {
+      try {
+        const r = await fetch(`/live?sid=${localLive.sid}&mute=${encodeURIComponent((studioMuteList(t) || []).join(","))}`);
+        if ((await r.json()).ok) return;
+      } catch (e) { /* start again below */ }
+    }
     const wasPaused = $("#audio").paused;
     startLocal(playPos());
     if (wasPaused) $("#audio").pause();
@@ -1127,6 +1134,7 @@ window.addEventListener("resize", () => { if (!$("#studio").hidden) { $("#studio
 // this browser
 let localOffset = 0;            // a jump in the browser: the stream starts this far in
 let localStarts = 0;            // counts stream starts (a wait for the studio checks it)
+let localLive = null;           // {sid, id}: a stream whose mutes change while it plays
 function startLocal(start = 0) {
   const a = $("#audio"), t = queue[qi];
   if (!t) return;
@@ -1134,8 +1142,11 @@ function startLocal(start = 0) {
   // studio mutes and hidden lanes last for one track
   if (t.id !== playingId) for (const k of Object.keys(studioMute)) delete studioMute[k];
   const m = studioMuteList(t);
+  // with the studio open the stream is live: mutes reach it while it plays (/live)
+  localLive = $("#studio").hidden ? null : { sid: Math.random().toString(36).slice(2, 12), id: t.id };
   a.src = t.render + (start ? `&start=${start.toFixed(1)}` : "")
-    + (m ? `&mute=${encodeURIComponent(m.join(","))}` : "");
+    + (m ? `&mute=${encodeURIComponent(m.join(","))}` : "")
+    + (localLive ? `&live=${localLive.sid}` : "");
   const n = ++localStarts;
   setNow(t);
   // with the studio open, the music waits for its view of the track (the stream loads
@@ -1158,6 +1169,13 @@ $("#audio").addEventListener("error", async () => {
   } catch (e) { /* aborted or offline */ }
   toast(`“${t.title}”: ${msg}`, true);
 });
+// a live stream keeps pace with the player: tell it where we are when that changes
+function liveSync(playing) {
+  if (!localLive || isRemote()) return;
+  fetch(`/live?sid=${localLive.sid}&pos=${$("#audio").currentTime.toFixed(3)}&playing=${playing ? 1 : 0}`).catch(() => {});
+}
+$("#audio").addEventListener("playing", () => liveSync(true));
+$("#audio").addEventListener("pause", () => liveSync(false));
 $("#audio").addEventListener("ended", () => {
   if (isRemote()) return;
   if (repeat === "one") return startLocal(0);

@@ -1,6 +1,7 @@
 """Common interface for all rendering engines."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Iterator, Optional
@@ -89,3 +90,46 @@ class Engine:
     #  key, level 0-127]] where pitch or level move inside the note (vibrato, slides, fades)
     # Channels muted by the listener reach render() as track.extra["mute"] (channel ids).
     analyse = None
+
+    def mute_spec(self, ids) -> str | None:
+        """Live muting: what the file in track.extra["mute_file"] holds for these muted
+        channel ids; render() re-reads it while playing. None: mutes need a new render."""
+        return None
+
+
+def small_pipe(f, size: int = 16384):
+    """Shrink a subprocess's output pipe (Linux) so that a live stream's emulator runs only
+    ~0.1 s ahead of what was read, not the default 64 KB (0.4 s)."""
+    try:
+        import fcntl
+        fcntl.fcntl(f.fileno(), fcntl.F_SETPIPE_SZ, size)
+    except (ImportError, AttributeError, OSError):
+        pass
+
+
+class MuteFile:
+    """track.extra["mute_file"] for an engine that renders in-process: changed() gives the
+    channel ids in it (written by mute_spec as one comma-separated line) when the file has
+    changed since the last look, else None. What it held at the start is the render's own
+    mute list already."""
+
+    def __init__(self, path):
+        self.path = path
+        self.seen = self._stat()
+
+    def _stat(self):
+        try:
+            st = os.stat(self.path)
+            return st.st_mtime_ns, st.st_size, st.st_ino
+        except (OSError, TypeError):
+            return None
+
+    def changed(self):
+        st = self._stat()
+        if st is None or st == self.seen:
+            return None
+        self.seen = st
+        try:
+            return [m for m in Path(self.path).read_text().strip().split(",") if m]
+        except OSError:
+            return None

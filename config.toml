@@ -92,6 +92,10 @@ default_s = 150
 # the tracks without a current one are analysed in the background, by this many worker
 # processes at low priority (0: only when a track is played with the studio open).
 prescan_workers = 4
+# With the studio open, a channel muted while the music plays is heard muted after about
+# this many seconds: the stream keeps this far ahead of the player (more: safer on a slow
+# network, less: quicker mutes).
+live_lead = 1.0
 
 [subsonic]
 enabled = true

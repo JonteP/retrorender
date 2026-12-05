@@ -187,6 +187,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert eng._mute(seqarc, tr[2]) == ("root.15",)
     assert eng._mute(seqarc, TI(index=2, title="", extra={"mute": []})) == ()
     assert eng._mute(seqarc, TI(index=2, title="", extra={"mute": ["root"]})) == ("root",)
+    # live: a mute file changed while it plays (studio view) is taken between chunks
+    mf = Path(tmp) / "mute"
+    mf.write_text("")
+    gen = eng.render(seqarc, TI(index=2, title="", extra={"mute_file": str(mf)}), 44100)
+    first = next(gen)
+    import os as _os
+    mf.write_text("root,root.15")
+    _os.utime(mf, ns=(1, 1))
+    assert len(first + b"".join(gen)) == 44100 * 4
 print("ok: sunshine")
 
 # --- a late start (seeking, muting in the studio) sounds the same as playing up to there ---
