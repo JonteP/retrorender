@@ -18,7 +18,7 @@ import math
 import struct
 from pathlib import Path
 
-from .vgmlog import AY, Notes, Shots, YM2413, key_of
+from .vgmlog import AY, Notes, Shots, YM2413, key_of, table_shape
 
 CPU_NTSC, CPU_PAL = 1789773, 1662607
 CHIPS = ("2A03", "VRC6", "VRC7", "FDS", "MMC5", "N163", "5B")
@@ -374,6 +374,7 @@ class FDS:
         if freq and not hi & 0x80 and gain > 0:
             w = self.waves.setdefault(bytes(self.wave), len(self.waves) + 1)   # (when it sounds)
             s = (key_of(self.cpu * freq / (1 << 22)), max(1, round(127 * gain)), f"Wave {w}")
+            self.n.shape(f"Wave {w}", lambda: table_shape(self.wave))
         if s != self.last:
             self.last = s
             self.n.set(self.cid, "Wave", t, *s)
@@ -415,6 +416,9 @@ class N163:
                 if freq and vol:
                     s = (key_of(freq * self.cpu / (15 * 65536 * count * length)), round(vol * 127 / 15),
                          f"Wave {self.ram[b + 6]:02X}/{length}")
+                    off = self.ram[b + 6]                   # 4-bit samples, low nibble first
+                    self.n.shape(s[2], lambda: table_shape(
+                        [(self.ram[((off + i) >> 1) & 0x7F] >> (4 * ((off + i) & 1))) & 15 for i in range(length)]))
             if s != self.last[k]:
                 self.last[k] = s
                 self.n.set(f"N163.0.{21 + k}", f"Wave {k + 1}", t, *s)

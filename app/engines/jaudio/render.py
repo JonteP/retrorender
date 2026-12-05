@@ -24,6 +24,7 @@ import numpy as np
 from .banks import BankSet, decode
 from .seq import Sequence
 from .seq1 import Sequence1
+from ..vgmlog import wave_shape
 
 GAME_RATE = 32000.0
 SUBFRAMES_PER_S = 400.0               # 80 samples at 32 kHz
@@ -342,16 +343,20 @@ def notes(data: bytes, version=2, seconds=180.0, bankset=None, held_mute=()) -> 
     def inst(track):
         bp = prog.get(track, (0, 0xF0))
         if bp not in inst_ix:
-            src, drum = "", False
+            src, drum, shape = "", False, {}
             if bankset is not None:
                 try:
                     hit = bankset.lookup(bp[0], bp[1], 60, 100)
                     src = Path(hit[2].aw).name if hit and getattr(hit[2], "aw", None) else ""
                     drum = bool(hit) and getattr(hit[0], "perc", None) is not None
+                    if hit:                 # its sample's look (a period from its base key)
+                        w = hit[2]
+                        period = None if drum else w.rate / (440 * 2 ** ((w.base_key - 69) / 12))
+                        shape = wave_shape(decode(w)[:12000].tolist(), period)
                 except Exception:           # noqa: BLE001 - only a label
                     pass
             inst_ix[bp] = len(insts)
-            insts.append({"name": f"Bank {bp[0]} · Prog {bp[1]}", "source": src})
+            insts.append({"name": f"Bank {bp[0]} · Prog {bp[1]}", "source": src, **shape})
             if drum:                        # a percussion map: keys pick drums
                 insts[-1]["pitched"] = False
         return inst_ix[bp]
