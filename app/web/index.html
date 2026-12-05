@@ -175,7 +175,8 @@
   .studio .seg button:not(:first-child):not(:last-child) { border-radius: 0; margin-left: -1px; min-width: 44px; }
   .studio .sbody { flex: 1; overflow-y: auto; min-height: 0; }
   .studio .sgrid { display: grid; grid-template-columns: var(--chw, 230px) var(--wvw, 0px) 1fr; min-height: 100%; }
-  .studio #sWaves { width: 100%; border-right: 1px solid var(--line); }
+  .studio .swaves { position: relative; border-right: 1px solid var(--line); min-width: 0; }
+  .studio #sWaves { width: 100%; display: block; }
   .studio .schans { position: relative; }
   .studio .sresize { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 1; }
   .studio .sresize:hover, .studio .sresize.on { background: var(--accent); opacity: .35; }
@@ -336,7 +337,7 @@
     <button id="sClose" title="Close">▼</button>
   </div>
   <div class="sbody" id="sBody">
-    <div class="sgrid" id="sGrid"><div class="schans"><div id="sChans"></div><div class="sresize" id="sResize" title="Drag to resize"></div></div><canvas id="sWaves"></canvas><canvas id="sCanvas"></canvas></div>
+    <div class="sgrid" id="sGrid"><div class="schans"><div id="sChans"></div><div class="sresize" id="sResize" title="Drag to resize"></div></div><div class="swaves"><canvas id="sWaves"></canvas><div class="sresize" id="sWResize" title="Drag to resize (double click: automatic)"></div></div><canvas id="sCanvas"></canvas></div>
   </div>
 </section>
 <div class="player">
@@ -676,7 +677,10 @@ function studioDraw() {
     d._last = d.channels.map(() => null);
   }
   const shapes = lanes && d.instruments.some((x) => x.wave || x.env);
-  $("#sGrid").style.setProperty("--wvw", shapes ? Math.round(Math.max(44, Math.min(160, studio.laneH * 1.8))) + "px" : "0px");
+  // (a width dragged by hand stays; else about two lane heights)
+  const wvw = store.get("studio:wvw", 0) || Math.round(Math.max(44, Math.min(160, studio.laneH * 1.8)));
+  $("#sGrid").style.setProperty("--wvw", shapes ? wvw + "px" : "0px");
+  $(".swaves").style.display = shapes ? "" : "none";
   const box = list.parentElement;
   box.classList.toggle("compact", focus);
   box.style.maxHeight = focus ? avail + "px" : "";
@@ -1043,6 +1047,19 @@ function studioOpen(on) {
     h.addEventListener("pointermove", move); h.addEventListener("pointerup", up);
   });
   h.ondblclick = () => { grid.style.removeProperty("--chw"); store.set("studio:chw", 0); };
+  // the waveform column's width, the same way (double click: back to automatic)
+  const hw = $("#sWResize"), setw = (w) => grid.style.setProperty("--wvw", Math.round(Math.max(30, Math.min(w, 400))) + "px");
+  hw.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); hw.setPointerCapture(e.pointerId); hw.classList.add("on");
+    const x0 = e.clientX, w0 = $(".swaves").getBoundingClientRect().width;
+    const move = (ev) => setw(w0 + ev.clientX - x0);
+    const up = () => {
+      hw.removeEventListener("pointermove", move); hw.removeEventListener("pointerup", up); hw.classList.remove("on");
+      store.set("studio:wvw", Math.round($(".swaves").getBoundingClientRect().width));
+    };
+    hw.addEventListener("pointermove", move); hw.addEventListener("pointerup", up);
+  });
+  hw.ondblclick = () => { store.set("studio:wvw", 0); studioDraw(); };
 })();
 $("#pStudio").onclick = () => studioOpen($("#studio").hidden);
 $("#sClose").onclick = () => studioOpen(false);
