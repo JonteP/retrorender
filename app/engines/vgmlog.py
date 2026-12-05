@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import gzip
 import math
+import re
 import struct
 from pathlib import Path
 
@@ -118,6 +119,65 @@ def vol_pan(left, right):
     return round((right - left) / (left + right), 2) if left + right else None
 
 
+WAVE_POINTS = 64                    # an instrument's waveform for the view, in points
+
+
+def _scale(xs, signed=True, centre=True):
+    """Points to whole numbers -100..100 (signed; centred on their mean) or 0..100."""
+    if signed and centre:
+        m = sum(xs) / len(xs)
+        xs = [x - m for x in xs]
+    top = max((abs(x) for x in xs), default=0) or 1
+    return [round(100 * x / top) for x in xs]
+
+
+def wave_shape(pcm, period=None) -> dict:
+    """An instrument's look for the view: with a period, two of them ("wave", taken
+    after the attack, resampled to WAVE_POINTS); without, the sample's outline ("env",
+    its peak level along it)."""
+    x = list(pcm)
+    if not x:
+        return {}
+    if period and period >= 2 and len(x) >= 2 * period:
+        start = min(int(len(x) * 0.2), len(x) - int(2 * period) - 1)
+        span = 2 * period
+        pts = []
+        for i in range(WAVE_POINTS):
+            f = start + span * i / (WAVE_POINTS - 1)
+            k = min(int(f), len(x) - 2)
+            pts.append(x[k] + (x[k + 1] - x[k]) * (f - k))
+        return {"wave": _scale(pts)}
+    m = sum(x) / len(x)
+    step = max(1, len(x) // WAVE_POINTS)
+    return {"env": _scale([max(abs(v - m) for v in x[i:i + step]) for i in range(0, step * WAVE_POINTS, step)
+                           if i < len(x)], signed=False)}
+
+
+def table_shape(values, centre=True) -> dict:
+    """A wavetable (one period of steps) as two periods."""
+    v = list(values)
+    return {"wave": _scale([v[int(i * 2 * len(v) / WAVE_POINTS) % len(v)] for i in range(WAVE_POINTS)],
+                           centre=centre)} if v else {}
+
+
+def named_shape(name: str) -> dict:
+    """Shapes known from an instrument's name: pulse widths, square, triangle, sawtooth."""
+    m = re.search(r"(\d+(?:\.\d+)?)%", name)
+    duty = float(m.group(1)) / 100 if m else None
+    m = re.search(r"(\d+)/16", name)
+    if m:
+        duty = int(m.group(1)) / 16
+    if duty is None and name.startswith("Square"):
+        duty = 0.5
+    if duty is not None:
+        return table_shape([1 if i < duty * 32 else -1 for i in range(32)], centre=False)
+    if name == "Triangle":                      # the NES's: 32 steps of 4 bits
+        return table_shape([15 - i if i < 16 else i - 16 for i in range(32)])
+    if name == "Sawtooth":
+        return table_shape([i // 4 for i in range(28)])
+    return {}
+
+
 # instruments that are noise by name (any chip); "Periodic noise" is a tone (bass)
 UNPITCHED_PREFIXES = ("Noise", "White noise")
 
@@ -155,6 +215,7 @@ class Notes:
             self.insts.append({"name": name, "source": ""})
             if name.startswith(UNPITCHED_PREFIXES):
                 self.insts[-1]["pitched"] = False
+            self.insts[-1].update(named_shape(name))
         return self.inst_ix[name]
 
     def fx(self, cid: str, t: float, kind: str, value):
@@ -167,6 +228,13 @@ class Notes:
                 if lst and lst[-1][1] == value:
                     return
             lst.append((round(t, 4), value))
+
+    def shape(self, name: str, make):
+        """An instrument's waveform for the view (see wave_shape), made once: make() is
+        called only the first time."""
+        inst = self.insts[self.inst(name)]
+        if "wave" not in inst and "env" not in inst:
+            inst.update(make())
 
     def unpitched(self, name: str):
         """An instrument with no pitch of its own (a drum, noise, a sample with no clear
@@ -874,6 +942,9 @@ class ADPCM:
                 key = self._key(rate)
                 self.s.hit(self.cid, self.name, t, key, self._vel(), inst, length,
                            pitched=self.periods.get(self._span()) is not None)
+                span = self._span()
+                self.s.n.shape(inst, lambda: wave_shape(adpcm_b_decode(
+                    bytes(self.rom[span[0]:min(span[1], len(self.rom))]), 6000), self.periods.get(span)))
                 self.playing = inst
             elif self.playing:
                 self.s.stop(self.cid, t)
@@ -1579,6 +1650,8 @@ class GBDMG:
                     if level and x < 2047:
                         w = self.waves.setdefault(bytes(self.r[0x20:0x30]), len(self.waves) + 1)
                         s = (key_of(65536 / (2048 - x)), round(127 * level), f"Wave {w}")
+                        self.n.shape(f"Wave {w}", lambda: table_shape(
+                            [n for b in self.r[0x20:0x30] for n in (b >> 4, b & 15)]))
                 else:
                     nr43 = self.r[0x12]
                     div = (nr43 & 7) or 0.5
@@ -1658,6 +1731,7 @@ class HuC6280:
             elif ch["freq"] and vel:
                 w = self.waves.setdefault(bytes(ch["wave"]), len(self.waves) + 1)
                 s = (key_of(self.clock / (32 * ch["freq"])), vel, f"Wave {w}")
+                self.n.shape(f"Wave {w}", lambda: table_shape(ch["wave"]))
         if s != self.last[c]:
             self.last[c] = s
             suffix = f" ({self.inst + 1})" if self.inst else ""
@@ -1707,6 +1781,7 @@ class SCC:
         if self.keys >> c & 1 and self.vol[c] and self.freq[c] > 8:
             w = self.waves.setdefault(bytes(self.wave[c]), len(self.waves) + 1)
             s = (key_of(self.clock / (16 * (self.freq[c] + 1))), round(self.vol[c] * 127 / 15), f"Wave {w}")
+            self.n.shape(f"Wave {w}", lambda: table_shape([b - 256 if b & 0x80 else b for b in self.wave[c]]))
         if s != self.last[c]:
             self.last[c] = s
             suffix = f" ({self.inst + 1})" if self.inst else ""
@@ -1905,6 +1980,9 @@ class OPL4Wave(FM):
         p = self._period(c)
         if not p and self.hdr[c] is not None:
             self.n.unpitched(self._patch(c))       # a drum wave: no pitch of its own
+        if self.hdr[c] is not None and (self.wave[c] >= 384 or self.have_rom):
+            bits, start, loop, length = self.hdr[c]
+            self.n.shape(self._patch(c), lambda: wave_shape(opl4_samples(self.mem, bits, start, length, loop), p))
         k = key_of(rate / p) if p else 60 + 12 * math.log2(rate / 44100)
         return max(0.0, min(127.0, k))
 
@@ -2200,6 +2278,7 @@ class SegaPCM:
         key = self.pitch.key((off, start, end), rate, pcm, self.clock / 128)
         if (off, start, end) in self.pitch.unpitched:
             self.v.n.unpitched(f"Sample {off + start:06X}")
+        self.v.n.shape(f"Sample {off + start:06X}", lambda: wave_shape(pcm(), self.pitch.periods.get((off, start, end))))
         return key, vel, f"Sample {off + start:06X}", (None if not r[0x86 + 8 * v] & 2 else
                                                          (end - start) / rate if rate else None)
 
@@ -2281,6 +2360,7 @@ class RF5C68:
         key = self.pitch.key(start, rate, pcm, self.clock / 384)
         if start in self.pitch.unpitched:
             self.v.n.unpitched(f"Sample {start:04X}")
+        self.v.n.shape(f"Sample {start:04X}", lambda: wave_shape(pcm(), self.pitch.periods.get(start)))
         return key, vel, f"Sample {start:04X}"
 
     def cmd(self, t, op, a):
@@ -2374,6 +2454,8 @@ class QSound:
         key = self.pitch.key((bank, start, end), rate, pcm, self.fs)
         if (bank, start, end) in self.pitch.unpitched:
             self.v.n.unpitched(f"Sample {bank | start:06X}")
+        self.v.n.shape(f"Sample {bank | start:06X}",
+                       lambda: wave_shape(pcm(), self.pitch.periods.get((bank, start, end))))
         length = None if loop else ((end - start) / rate if rate and end > start else None)
         return key, vel, f"Sample {bank | start:06X}", length
 

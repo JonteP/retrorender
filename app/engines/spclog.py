@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from .vgmlog import Notes, PitchCache, _lin_level, key_of, vol_pan
+from .vgmlog import Notes, PitchCache, _lin_level, key_of, vol_pan, wave_shape
 
 CHIP = "S-DSP"
 CLOCK = 1024000                 # SPC700 clocks a second (the log's time unit)
@@ -253,6 +253,7 @@ class SDSP:
             inst = f"Sample {srcn}"
             if sid in self.pitches.unpitched:
                 self.n.unpitched(inst)
+            self.n.shape(inst, lambda: wave_shape(self._brr(sid)[0], self.pitches.periods.get(sid)))
         if key is None:
             vel = 0
         else:

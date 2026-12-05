@@ -192,6 +192,9 @@
   .studio .schans.compact .ghead { font-size: 10px; color: var(--muted); padding: 4px 8px 2px; border-bottom: 1px solid var(--line); }
   .studio .sch .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .studio .sch .nm small { color: var(--muted); }
+  /* the playing instrument's waveform */
+  .studio .sch canvas.wv { width: 32px; height: 14px; flex: none; }
+  .studio .schans.compact .sch canvas.wv { display: none; }
   /* channel settings: pan (a dot on a short line), echo (lit when on) */
   .studio .sch .fx { display: flex; align-items: center; gap: 4px; flex: none; }
   .studio .sch .pan { width: 16px; height: 8px; position: relative; }
@@ -664,6 +667,7 @@ function studioDraw() {
       ${focus ? "" : `style="height:${studio.lanes[i].h}px"`} title="${esc(c.name + (tip ? "\n" + tip : ""))}">
       <span class="sw ${muted ? "off" : ""}" style="--c:hsl(${hue(i)},65%,60%)" title="Mute / unmute"></span>
       <span class="nm">${esc(c.name)} <small>${esc(label)}</small></span>
+      <canvas class="wv" width="64" height="28" data-i="${inst ? insts[0] : ""}"></canvas>
       <span class="fx">${d._fxc && d._fxc.pan[i] ? '<span class="pan" title="Pan"><i></i></span>' : ""}${
         d._fxc && d._fxc.echo[i] ? '<span class="echo" title="Echo">)))</span>' : ""}</span>
       <span class="lvl"><i></i></span>
@@ -687,6 +691,8 @@ function studioDraw() {
   } else list.innerHTML = rows.join("");
   list.querySelectorAll(".sch").forEach((row) => {
     const i = +row.dataset.i;
+    const wv = row.querySelector("canvas.wv");
+    if (wv && wv.dataset.i !== "") studioWave(wv, d.instruments[+wv.dataset.i], i);
     row.querySelector(".sw").onclick = (e) => { e.stopPropagation(); studioToggleMute(i); };
     row.querySelector(".solo").onclick = (e) => { e.stopPropagation(); studioToggleSolo(i); };
     // click: show only this channel (again: all); Ctrl/Cmd/Shift-click or a long press:
@@ -712,6 +718,29 @@ function studioDraw() {
   cv.style.height = (lanes ? Math.max(top, focus ? avail : 0) : Math.max(avail, 200)) + "px";
   $("#sSecs").textContent = `${studio.secs < 10 ? studio.secs.toFixed(1) : Math.round(studio.secs)} s`;
   if (!studio.raf) studio.raf = requestAnimationFrame(studioFrame);
+}
+// an instrument's waveform in a channel's row: two periods ("wave"), or a sample's
+// outline when it has no pitch ("env"); nothing for those with neither (FM, noise)
+function studioWave(cv, inst, c) {
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  const w = inst && (inst.wave || inst.env);
+  cv.title = inst ? inst.name : "";
+  if (!w) return;
+  g.strokeStyle = g.fillStyle = `hsl(${hue(c)},65%,62%)`;
+  g.lineWidth = 2; g.lineJoin = "round";
+  const x = (k) => 1 + (W - 2) * k / (w.length - 1);
+  if (inst.wave) {
+    g.beginPath();
+    w.forEach((v, k) => { const y = H / 2 - (H / 2 - 2) * v / 100; k ? g.lineTo(x(k), y) : g.moveTo(x(k), y); });
+    g.stroke();
+  } else {
+    g.globalAlpha = 0.8;
+    g.beginPath();
+    w.forEach((v, k) => g.lineTo(x(k), H / 2 - (H / 2 - 1) * v / 100));
+    for (let k = w.length - 1; k >= 0; k--) g.lineTo(x(k), H / 2 + (H / 2 - 1) * w[k] / 100);
+    g.closePath(); g.fill(); g.globalAlpha = 1;
+  }
 }
 // show only channel i, or (add) toggle it among the ones shown; the last one taken away,
 // or a click on the only one shown, shows all again
@@ -968,6 +997,11 @@ function studioFrame() {
     if (sm && playing[i] >= 0 && sm.dataset.i !== String(playing[i])) {
       sm.dataset.i = playing[i];
       sm.textContent = d.instruments[playing[i]].name;
+    }
+    const wv = row.querySelector("canvas.wv");
+    if (wv && playing[i] >= 0 && wv.dataset.i !== String(playing[i])) {
+      wv.dataset.i = playing[i];
+      studioWave(wv, d.instruments[playing[i]], i);
     }
   });
 }

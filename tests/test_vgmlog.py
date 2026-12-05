@@ -536,6 +536,14 @@ nn.fx("X.0.0", 1.0002, "pan", 0)                 # the right side follows at onc
 nn.fx("X.0.1", 0.5, "pan", 1)                    # never plays
 assert nn.result(2.0)["fx"] == {"pan": [[0, 0.0, 0]]}, nn.result(2.0)["fx"]
 
+# instruments' looks for the view: pulse widths by name, wavetables, samples
+from engines.vgmlog import named_shape, table_shape, wave_shape  # noqa: E402
+assert named_shape("Pulse 25%")["wave"][:9] == [100] * 8 + [-100]
+assert named_shape("Square")["wave"].count(100) == 32 and named_shape("Noise") == {}
+assert table_shape([0, 15])["wave"][:2] == [-100, -100] and len(table_shape([0, 15])["wave"]) == 64
+sine50 = [math.sin(2 * math.pi * i / 50) for i in range(2000)]
+assert max(wave_shape(sine50, 50)["wave"]) == 100 and "env" in wave_shape(sine50)
+
 # a tom: a tone whose pitch falls 12 % as it plays has no pitch of its own (a drum); a
 # steady tone, even one read an octave off in places, keeps its pitch
 from engines.vgmlog import pitch_glides  # noqa: E402
