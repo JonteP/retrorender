@@ -9,9 +9,15 @@
 //                   (clock = SPC700 cycles, 1024000 a second) for the studio view
 //
 // The WAV header says "unknown length" (0xFFFFFFFF) when streaming to stdout.
+//
+// gme runs the S-DSP at its own 32 kHz and resamples to the rate asked for with a ratio
+// it rounds (to 44.1 kHz: 0.2 % fast, a third of a second over two minutes, so the music
+// ran ahead of its notes). Here gme stays at 32 kHz and the exact ratio is done below.
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -39,6 +45,72 @@ static void wav_header(FILE* f, int rate, long frames)
 	std::memcpy(h + 36, "data", 4); put32(h + 40, data);
 	std::fwrite(h, 1, 44, f);
 }
+
+// Exact-ratio resampling, 32 kHz -> rate: polyphase windowed sinc (Kaiser), L/M = rate /
+// 32000 in lowest terms, 16 input samples either side, cut off just below the lower
+// Nyquist frequency.
+class Resampler {
+public:
+	Resampler(int in_rate, int out_rate)
+	{
+		int g = std::gcd(in_rate, out_rate);
+		L = out_rate / g; M = in_rate / g;
+		double cut = 0.92 * std::min(1.0, (double) L / M);
+		h.resize((size_t) L * 2 * K);
+		for (int p = 0; p < L; p++) {
+			double frac = (double) p / L, sum = 0;
+			for (int j = 0; j < 2 * K; j++) {
+				double tau = frac - (j - K + 1);           // input sample (base - K + 1 + j)
+				double x = M_PI * tau * cut;
+				double sinc = tau == 0 ? 1 : std::sin(x) / x;
+				double w = std::fabs(tau) >= K ? 0 : bessel0(8.0 * std::sqrt(1 - (tau / K) * (tau / K))) / bessel0(8.0);
+				h[(size_t) p * 2 * K + j] = cut * sinc * w;
+				sum += cut * sinc * w;
+			}
+			for (int j = 0; j < 2 * K; j++)
+				h[(size_t) p * 2 * K + j] /= sum;              // no change in level
+		}
+		in.assign(2 * (K - 1), 0.0f);                          // silence before the start
+	}
+	// add input (stereo, interleaved); returns the output it makes (interleaved)
+	void run(const short* x, int frames, std::vector<short>& out)
+	{
+		out.clear();
+		in.insert(in.end(), x, x + 2 * frames);
+		long have = (long) in.size() / 2;
+		for (;;) {
+			long long num = (long long) n * M;
+			long base = (long) (num / L) - consumed;               // input frame at or before
+			int phase = (int) (num % L);
+			if (base + 2 * K > have)                        // needs input frames base .. base + 2K - 1
+				break;
+			const float* hp = &h[(size_t) phase * 2 * K];
+			const float* xp = &in[(size_t) (base) * 2];            // (K - 1 frames of history)
+			float l = 0, r = 0;
+			for (int j = 0; j < 2 * K; j++) { l += hp[j] * xp[2 * j]; r += hp[j] * xp[2 * j + 1]; }
+			out.push_back(clip(l)); out.push_back(clip(r));
+			n++;
+		}
+		long drop = (long) ((long long) n * M / L) - consumed - 1;  // keep what is still needed
+		if (drop > 4096) {
+			in.erase(in.begin(), in.begin() + 2 * drop);
+			consumed += drop;
+		}
+	}
+private:
+	static const int K = 16;
+	int L, M;
+	std::vector<float> h, in;
+	long long n = 0;               // output frames made
+	long consumed = 0;             // input frames dropped from the front
+	static short clip(float v) { return (short) std::lrint(std::fmax(-32768.0f, std::fmin(32767.0f, v))); }
+	static double bessel0(double x)
+	{
+		double sum = 1, term = 1;
+		for (int k = 1; k < 30; k++) { term *= (x / (2 * k)) * (x / (2 * k)); sum += term; }
+		return sum;
+	}
+};
 
 static int log_writes(std::vector<char> const& data, double seconds, char const* path)
 {
@@ -90,7 +162,7 @@ int main(int argc, char** argv)
 		return log_writes(data, seconds, logp);
 
 	Music_Emu* emu = nullptr;
-	if (gme_err_t err = gme_open_data(data.data(), (long) data.size(), &emu, rate)) {
+	if (gme_err_t err = gme_open_data(data.data(), (long) data.size(), &emu, Snes_Spc::sample_rate)) {
 		std::fprintf(stderr, "spc2wav: %s\n", err);
 		return 1;
 	}
@@ -108,10 +180,17 @@ int main(int argc, char** argv)
 	long frames = (long) (seconds * rate);
 	wav_header(out, rate, to_stdout ? -1 : frames);
 	static short buf[2 * 4096];
+	Resampler rs(Snes_Spc::sample_rate, rate);
+	std::vector<short> res;
+	bool same = rate == Snes_Spc::sample_rate;
 	for (long left = frames; left > 0; ) {
-		int n = left > 4096 ? 4096 : (int) left;
-		if (gme_err_t err = gme_play(emu, n * 2, buf)) { std::fprintf(stderr, "spc2wav: %s\n", err); break; }
-		if (std::fwrite(buf, 4, n, out) != (size_t) n) break;     // the reader went away
+		if (gme_err_t err = gme_play(emu, 4096 * 2, buf)) { std::fprintf(stderr, "spc2wav: %s\n", err); break; }
+		if (same)
+			res.assign(buf, buf + 2 * 4096);
+		else
+			rs.run(buf, 4096, res);
+		long n = std::min<long>(left, (long) res.size() / 2);
+		if (n && std::fwrite(res.data(), 4, n, out) != (size_t) n) break;     // the reader went away
 		left -= n;
 	}
 	gme_delete(emu);

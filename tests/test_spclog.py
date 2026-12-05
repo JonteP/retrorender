@@ -215,11 +215,24 @@ if cli:
         for note in d["notes"]:
             seg = x[int((note[1] + 0.1) * 44100):][:8192]
             if m:
-                assert not seg.any()                       # voice 1 muted: silence
+                assert not seg.any(), (np.abs(seg).max(), np.nonzero(seg)[0][:5], len(x))  # voice 1 muted: silence
             else:
                 f = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
                 hz = np.argmax(f) * 44100 / len(seg)
                 assert abs(12 * math.log2(hz / 440) + 69 - note[3]) < 0.2, (hz, note)
+    # the music keeps time with its notes at 44.1 kHz (the S-DSP runs at 32 kHz; gme's own
+    # resampling ran 0.2 % fast): a key on every ~0.65 s for 60 s
+    steps = [("w", 0x6C, 0x20), ("w", 0x0C, 0x7F), ("w", 0x1C, 0x7F)] + [("w", a, v) for _, a, v in voice()]
+    for _ in range(90):
+        steps += [("w", 0x5C, 0), ("w", 0x4C, 1), ("d", 200), ("w", 0x5C, 1), ("d", 220)]
+    p = spc(steps)
+    subprocess.run([cli, f"--log={tmp / 'l'}", "--seconds=60", str(p)], check=True)
+    kon = [int(ln.split()[0]) / CLOCK for ln in (tmp / "l").read_text().splitlines() if ln.split()[1] == "4c"]
+    subprocess.run([cli, "--seconds=60", str(p), str(tmp / "o.wav")], check=True)
+    x = np.abs(np.frombuffer((tmp / "o.wav").read_bytes()[44:], np.int16).reshape(-1, 2)[:, 0].astype(float))
+    loud = np.nonzero(x > 8000)[0]
+    onsets = [i / 44100 for k, i in enumerate(loud) if k == 0 or i - loud[k - 1] > 44100 * 0.1]
+    assert len(onsets) >= 80 and abs(onsets[-1] - kon[len(onsets) - 1]) < 0.003, (onsets[-1], kon[len(onsets) - 1])
 else:
     print("spc2wav missing: skipped its part")
 print("spclog: ok")
