@@ -544,6 +544,19 @@ assert table_shape([0, 15])["wave"][:2] == [-100, -100] and len(table_shape([0, 
 sine50 = [math.sin(2 * math.pi * i / 50) for i in range(2000)]
 assert max(wave_shape(sine50, 50)["wave"]) == 100 and "env" in wave_shape(sine50)
 
+# the chips' own LFOs, as lamps: vibrato and tremolo per channel at its key on
+from engines.vgmlog import OPL, YM2151  # noqa: E402
+opm = YM2151(Notes(), 3579545, 0)
+opm.write(0.0, 0x19, 0x80 | 40)                  # PMD (bit 7): vibrato depth
+opm.write(0.0, 0x38, 0x31)                       # channel 1: PMS 3, AMS 1
+assert opm.lfo_state(0) == (1, 0)                # (no AMD, no operator with AM on)
+opm.write(0.0, 0x19, 20)                         # AMD
+opm.write(0.0, 0xA0, 0x80)                       # an operator with AM on
+assert opm.lfo_state(0) == (1, 1) and opm.lfo_state(1) == (0, 0)
+opl = OPL(Notes(), 3579545, 0)                   # (the YM3812)
+opl.write(0.0, 0, 0x23, 0x40)                    # channel 1's carrier: vibrato bit
+assert opl.lfo_state(0) == (1, 0) and opl.lfo_state(1) == (0, 0)
+
 # a tom: a tone whose pitch falls 12 % as it plays has no pitch of its own (a drum); a
 # steady tone, even one read an octave off in places, keeps its pitch
 from engines.vgmlog import pitch_glides  # noqa: E402

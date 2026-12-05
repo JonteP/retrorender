@@ -636,6 +636,10 @@ class FM:
     def fm_fs(self) -> float:
         return self.clock / self.fs_div
 
+    def lfo_state(self, c: int):
+        """(vibrato, tremolo) from the chip's own LFO on channel c: 1 on, 0 off."""
+        return 0, 0
+
     def _eg_curve(self, c: int, times) -> list:
         """The operators' envelope attenuations at moments after a key on (from silence),
         run on a copy: the channel's own envelopes are left as they are."""
@@ -705,6 +709,10 @@ class FM:
         if now and not was:
             self.patch[c] = self._patch(c)
             self._shape_patch(c)
+            vib, trem = self.lfo_state(c)                 # the chip's LFO on this note
+            cid = self.cid(c)[0]
+            self.n.fx(cid, t, "vib", vib)
+            self.n.fx(cid, t, "trem", trem)
             for op in self.eg[c]:
                 op[0] = "a"                     # the attack starts from where it is
             self._eg_run(c, 0.0)                # (the fastest attacks are instant)
@@ -769,6 +777,16 @@ class OPN(FM):
     def _ch(self, c: int):
         """port, register offset of channel c"""
         return (0, c) if c < 3 else (1, c - 3)
+
+    def lfo_state(self, c):
+        """OPN2/OPNA/OPNB: the LFO on (0x22 bit 3), the channel's PMS (vibrato) and AMS
+        (tremolo, for operators with their AM bit, 0x60+ bit 7) in 0xB4+."""
+        if not self.STEREO or not self.reg[0][0x22] & 8:
+            return 0, 0
+        port, o = self._ch(c)
+        b4 = self.reg[port][0xB4 + o]
+        am = any(self.op(c, slot, "d1r") & 0x80 for slot in range(4))
+        return int(bool(b4 & 7)), int(bool(b4 & 0x30) and am)
 
     def op(self, c, slot, name):
         port, o = self._ch(c)
@@ -1240,9 +1258,17 @@ class YM2151(FM):
     at 3.579545 MHz. Operators at 0x40-0xFF in OPN order (op 1, 3, 2, 4)."""
     CHIP, NCH = "YM2151", 8
     OPREG = {"dt": 0x40, "tl": 0x60, "ar": 0x80, "d1r": 0xA0, "d2r": 0xC0, "rr": 0xE0}
+    pmd = amd = 0                                     # the LFO's depths (0x19)
 
     def fm_fs(self):
         return self.clock / 64
+
+    def lfo_state(self, c):
+        """OPM: the LFO's depths (0x19: PMD with bit 7, AMD without), the channel's PMS and
+        AMS (0x38+), the operators' AM enable (0xA0+ bit 7)."""
+        pms, ams = (self.reg[0x38 + c] >> 4) & 7, self.reg[0x38 + c] & 3
+        am = any(self.op(c, slot, "d1r") & 0x80 for slot in range(4))
+        return int(bool(self.pmd and pms)), int(bool(self.amd and ams and am))
 
     def __init__(self, notes, clock, inst):
         self.clock = clock or 3579545
@@ -1272,6 +1298,11 @@ class YM2151(FM):
             c = a & 7
             self.rates_change(c, t)
         self.reg[a] = v
+        if a == 0x19:                                 # the LFO's depths share a register
+            if v & 0x80:
+                self.pmd = v & 0x7F
+            else:
+                self.amd = v & 0x7F
         if a == 0x08:
             self.key_onoff(t, v & 7, bool(v & 0x78))
         elif 0x20 <= a <= 0x37 or 0x60 <= a <= 0x7F:
@@ -1321,6 +1352,11 @@ class OPL(FM):
 
     def fm_fs(self):
         return self.fs
+
+    def lfo_state(self, c):
+        """OPL/OPLL: an operator's vibrato and tremolo bits (0x20+ bits 6 and 7)."""
+        bits = [self.op(c, s, "mul") for s in (0, 1)]
+        return int(any(b & 0x40 for b in bits)), int(any(b & 0x80 for b in bits))
 
     def _att_by_op(self, att):
         return list(att)                                # slot 0: modulator, 1: carrier

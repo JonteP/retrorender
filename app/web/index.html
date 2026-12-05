@@ -204,6 +204,7 @@
   .studio .sch .pan i { position: absolute; top: 1.5px; left: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--text); z-index: 1; }
   .studio .sch .pan.off i { display: none; }
   .studio .sch .echo { font-size: 9px; line-height: 1; color: var(--line); letter-spacing: -1px; }
+  .studio .sch .vib, .studio .sch .trem { font-size: 12px; letter-spacing: 0; }
   .studio .sch .echo.on { color: var(--accent); }
   .studio .schans.compact .sch .fx { display: none; }
   .studio .sch .lvl { width: 28px; height: 4px; background: var(--panel2); border-radius: 2px; overflow: hidden; flex: none; }
@@ -637,7 +638,7 @@ function studioDraw() {
   // channel settings over time, per channel: [[t, value], ...]
   if (!d._fxc) {
     d._fxc = {};
-    for (const kind of ["pan", "echo"]) {
+    for (const kind of ["pan", "echo", "vib", "trem"]) {
       d._fxc[kind] = d.channels.map(() => null);
       for (const [c, t, v] of (d.fx && d.fx[kind]) || []) (d._fxc[kind][c] = d._fxc[kind][c] || []).push([t, v]);
     }
@@ -669,7 +670,9 @@ function studioDraw() {
       <span class="sw ${muted ? "off" : ""}" style="--c:hsl(${hue(i)},65%,60%)" title="Mute / unmute"></span>
       <span class="nm">${esc(c.name)} <small>${esc(label)}</small></span>
       <span class="fx">${d._fxc && d._fxc.pan[i] ? '<span class="pan" title="Pan"><i></i></span>' : ""}${
-        d._fxc && d._fxc.echo[i] ? '<span class="echo" title="Echo">)))</span>' : ""}</span>
+        d._fxc && d._fxc.echo[i] ? '<span class="echo" title="Echo">)))</span>' : ""}${
+        d._fxc && d._fxc.vib[i] && d._fxc.vib[i].some((x) => x[1]) ? '<span class="echo vib" title="Vibrato (the chip\'s LFO)">∿</span>' : ""}${
+        d._fxc && d._fxc.trem[i] && d._fxc.trem[i].some((x) => x[1]) ? '<span class="echo trem" title="Tremolo (the chip\'s LFO)">≋</span>' : ""}</span>
       <span class="lvl"><i></i></span>
       <button class="solo ${solo ? "on" : ""}" title="Solo: hear and show only this (and other soloed channels)">S</button></div>`;
   });
@@ -1021,8 +1024,10 @@ function studioFrame() {
       if (v !== null) pn.firstChild.style.left = (5.5 + 6 * v) + "px";
       pn.title = v === null ? "Pan: off" : v === 0 ? "Pan: centre" : `Pan: ${v < 0 ? "left" : "right"} ${Math.round(Math.abs(v) * 100)}%`;
     }
-    const ec = row.querySelector(".echo");
-    if (ec) ec.classList.toggle("on", !!at(d._fxc.echo[i]));
+    for (const kind of ["echo", "vib", "trem"]) {
+      const el = row.querySelector(kind === "echo" ? ".echo:not(.vib):not(.trem)" : "." + kind);
+      if (el) el.classList.toggle("on", !!at(d._fxc[kind][i]));
+    }
     // the instrument playing now, next to the channel's name
     const sm = row.querySelector(".nm small");
     if (sm && playing[i] >= 0 && sm.dataset.i !== String(playing[i])) {
