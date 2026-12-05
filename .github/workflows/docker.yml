@@ -54,6 +54,7 @@ jobs:
           python tests/test_vgmlog.py
           python tests/test_neslog.py
           python tests/test_spclog.py
+          python tests/test_fmwave.py
       - name: Compile all modules
         run: python -m compileall -q app tests
 

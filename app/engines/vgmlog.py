@@ -616,6 +616,82 @@ class FM:
             self.patches[sig] = f"FM patch {len(self.patches) + 1} (alg {alg})"
         return self.patches[sig]
 
+    # --- the computed waveform (engines/fmwave.py) ---
+    SHAPE_AT = (0.01, 0.1, 0.5)         # moments of a note shown (s after the key on)
+    NOISE_BELOW = 0.6                   # periods less alike than this at the attack: noise
+
+    def fm_def(self, c: int):
+        """(family, algorithm, feedback, [(multiple, total level in envelope units,
+        waveform) per operator 1..n], note frequency, sample rate); None if unknown."""
+        af = self.alg_fb(c)
+        ops = [None] * 4
+        for slot in range(4):
+            m = self.op(c, slot, "dt") & 15
+            ops[SLOT_OP[slot] - 1] = (0.5 if m == 0 else m, (self.op(c, slot, "tl") & 0x7F) * 8, 0)
+        key = self.key(c)
+        if key is None:
+            return None
+        return "opn", af & 7, (af >> 3) & 7, ops, 440 * 2 ** ((key - 69) / 12), self.fm_fs()
+
+    def fm_fs(self) -> float:
+        return self.clock / self.fs_div
+
+    def _eg_curve(self, c: int, times) -> list:
+        """The operators' envelope attenuations at moments after a key on (from silence),
+        run on a copy: the channel's own envelopes are left as they are."""
+        saved = [list(op) for op in self.eg[c]]
+        for op in self.eg[c]:
+            op[0], op[1] = "a", 1023.0
+        self._eg_run(c, 0.0)
+        out, now = [], 0.0
+        for t in times:
+            while now < t - 1e-9:
+                step = min(self.EG_STEP / 4, t - now)
+                self._eg_run(c, step)
+                now += step
+            out.append([op[1] for op in self.eg[c]])
+        self.eg[c] = saved
+        return out
+
+    def _shape_patch(self, c: int):
+        """A new patch: its waveform at a few moments of a note ("frames"), and, if it does
+        not repeat at the attack (feedback noise: FM drums), no pitch of its own."""
+        name = self.patch[c]
+        inst = self.n.insts[self.n.inst(name)]
+        if "frames" in inst:
+            return
+        try:
+            from .fmwave import shape
+            spec = self.fm_def(c)
+            if spec is None:
+                return
+            family, alg, fb, ops, f0, fs = spec
+            if self.rates[c] is None:
+                self.rates[c] = [self._rates(c, slot) for slot in range(self.SLOTS)]
+            frames, first = [], None
+            curve = self._eg_curve(c, self.SHAPE_AT)
+            for t, att in zip(self.SHAPE_AT, curve):
+                # (slot order -> operator order, as fm_def gives them)
+                by_op = self._att_by_op(att)
+                w, alike = shape(family, alg, fb, [(m, int(min(1023, tl + a)), wv)
+                                                   for (m, tl, wv), a in zip(ops, by_op)], f0, fs)
+                if first is None:
+                    first = alike
+                if w:
+                    frames.append([t, w])
+        except Exception:                       # noqa: BLE001 - only a picture
+            return
+        if frames:
+            inst["frames"] = frames
+            if first is not None and first < self.NOISE_BELOW:
+                self.n.unpitched(name)
+
+    def _att_by_op(self, att: list) -> list:
+        out = [0.0] * len(att)
+        for slot, a in enumerate(att):
+            out[SLOT_OP[slot] - 1] = a
+        return out
+
     # --- what the register writes mean ---
     def rates_change(self, c: int, t: float):
         """An envelope rate or the key scaling of channel c is about to change."""
@@ -628,6 +704,7 @@ class FM:
         self.on[c] = now
         if now and not was:
             self.patch[c] = self._patch(c)
+            self._shape_patch(c)
             for op in self.eg[c]:
                 op[0] = "a"                     # the attack starts from where it is
             self._eg_run(c, 0.0)                # (the fastest attacks are instant)
@@ -1164,6 +1241,9 @@ class YM2151(FM):
     CHIP, NCH = "YM2151", 8
     OPREG = {"dt": 0x40, "tl": 0x60, "ar": 0x80, "d1r": 0xA0, "d2r": 0xC0, "rr": 0xE0}
 
+    def fm_fs(self):
+        return self.clock / 64
+
     def __init__(self, notes, clock, inst):
         self.clock = clock or 3579545
         self.reg = bytearray(256)
@@ -1223,6 +1303,27 @@ class OPL(FM):
     CHIP, NCH, SLOTS, FS_DIV = "YM3812", 9, 2, 72
     ATTACK_DIV, INSTANT_AR = 10.6, 60
     REG = {"mul": 0x20, "tl": 0x40, "ar": 0x60, "rr": 0x80, "wave": 0xE0}
+
+    # the operators' multiples (register 0x20 bits 0-3)
+    MULS = (0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 12, 12, 15, 15)
+
+    def fm_def(self, c):
+        af, key = self.alg_fb(c), self.key(c)
+        if key is None:
+            return None
+        if self.NCH == 18:                              # OPL3: 8 waveforms in its own mode
+            waves = 7 if self.reg[1][5] & 1 else 3
+        else:                                           # OPL2: 4, when enabled; OPL: sine
+            waves = 3 if self.CHIP == "YM3812" and self.reg[0][1] & 0x20 else 0
+        ops = [(self.MULS[self.op(c, s, "mul") & 15], (self.op(c, s, "tl") & 0x3F) * 8,
+                self.op(c, s, "wave") & waves) for s in (0, 1)]
+        return "opl", af & 1, (af >> 1) & 7, ops, 440 * 2 ** ((key - 69) / 12), self.fm_fs()
+
+    def fm_fs(self):
+        return self.fs
+
+    def _att_by_op(self, att):
+        return list(att)                                # slot 0: modulator, 1: carrier
 
     def __init__(self, notes: Notes, clock: int, inst: int):
         self.clock = clock or 3579545
@@ -1428,6 +1529,16 @@ class YM2413(OPL):
     - Rhythm (0x0E bit 5, keys in bits 4-0): channels 7-9 become five drums, shown as
       hits (channels 9-13: bass drum, snare, tom, cymbal, hi-hat), volumes 0x36-0x38."""
     CHIP, NCH, FS_DIV = "YM2413", 9, 72
+
+    def fm_def(self, c):
+        """OPLL: FM only; the DM/DC bits make an operator's wave a half sine."""
+        key = self.key(c)
+        if key is None:
+            return None
+        b = self.tone(c)
+        ops = [(self.MULS[self.op(c, s, "mul") & 15], self.op(c, s, "tl") * 8,
+                1 if b[3] & (0x08 << s) else 0) for s in (0, 1)]
+        return "opll", 0, b[3] & 7, ops, 440 * 2 ** ((key - 69) / 12), self.fm_fs()
 
     def __init__(self, notes, clock, inst):
         super().__init__(notes, (clock or 3579545) & 0x7FFFFFFF, inst)

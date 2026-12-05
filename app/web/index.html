@@ -678,7 +678,7 @@ function studioDraw() {
     d._first = d.channels.map((c, i) => { const n = d.notes.find((x) => x[0] === i); return n ? n[5] : -1; });
     d._last = d.channels.map(() => null);
   }
-  const shapes = lanes && d.instruments.some((x) => x.wave || x.env);
+  const shapes = lanes && d.instruments.some((x) => x.wave || x.env || x.frames);
   // (a width dragged by hand stays; else about two lane heights)
   const wvw = store.get("studio:wvw", 0) || Math.round(Math.max(44, Math.min(160, studio.laneH * 1.8)));
   $("#sGrid").style.setProperty("--wvw", shapes ? wvw + "px" : "0px");
@@ -730,7 +730,11 @@ function studioDraw() {
 }
 // an instrument's waveform in a channel's row: two periods ("wave"), or a sample's
 // outline when it has no pitch ("env"); nothing for those with neither (FM, noise)
-function studioWave(g, inst, c, X, Y, W, H) {
+function studioWave(g, inst, c, X, Y, W, H, age = 0) {
+  // FM: the waveform computed for moments of a note; the latest one reached
+  let fw = null;
+  if (inst && inst.frames) for (const [t, f] of inst.frames) if (!fw || t <= age) fw = f;
+  if (fw) inst = { wave: fw };
   const w = inst && (inst.wave || inst.env);
   if (!w) return;
   g.strokeStyle = g.fillStyle = `hsl(${hue(c)},65%,62%)`;
@@ -749,7 +753,7 @@ function studioWave(g, inst, c, X, Y, W, H) {
   }
 }
 // the waveform column: each lane's playing (or first) instrument, as big as the lane
-function studioWaves(d, playing) {
+function studioWaves(d, playing, since, pos) {
   const cv = $("#sWaves");
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = $("#sCanvas").clientHeight;
   if (!W) return;
@@ -764,7 +768,8 @@ function studioWaves(d, playing) {
     if (playing[i] >= 0) d._last[i] = playing[i];        // between notes: the last one
     const k = d._last[i] != null ? d._last[i] : d._first[i];
     const pad = Math.max(3, r.h * 0.15);
-    if (k != null && k >= 0) studioWave(g, d.instruments[k], i, 6, r.top + pad, W - 12, r.h - 2 * pad);
+    if (k != null && k >= 0) studioWave(g, d.instruments[k], i, 6, r.top + pad, W - 12, r.h - 2 * pad,
+                                        playing[i] >= 0 ? pos - since[i] : 0);
   });
 }
 // show only channel i, or (add) toggle it among the ones shown; the last one taken away,
@@ -886,7 +891,7 @@ function studioFrame() {
     if (hasP) for (let k = lo; k <= hi; k++) if ([1, 3, 6, 8, 10].includes(k % 12)) g.fillRect(0, HP - (k - lo + 1) * kh, W, kh);
     if (bandH && hasP) { g.beginPath(); g.moveTo(0, HP + .5); g.lineTo(W, HP + .5); g.stroke(); }
   }
-  const level = new Array(n).fill(0), playing = new Array(n).fill(-1);
+  const level = new Array(n).fill(0), playing = new Array(n).fill(-1), since = new Array(n).fill(0);
   for (const x of d.notes) {
     const [c, st, len, key, vel, inst, line] = x;
     if (st > t1 || st + len < t0 || !studioShown(c)) continue;
@@ -924,7 +929,7 @@ function studioFrame() {
     const muted = studioMuted(d.channels[c]);
     // colour of the channel, each instrument a clearly different shade of it; the
     // thickness is the level
-    if (active) playing[c] = inst;
+    if (active) { playing[c] = inst; since[c] = st; }
     const shade = studioShade(d, c, inst);
     g.fillStyle = `hsla(${hue(c) + shade.dh},65%,${(active ? 70 : 56) + shade.dl}%,${muted ? 0.18 : 0.9})`;
     // a sound with no pitch is outlined (rows too thin for that: filled): one rounded
@@ -1002,7 +1007,7 @@ function studioFrame() {
   }
   g.fillStyle = css.getPropertyValue("--accent") || "#f5b942";
   g.fillRect(px, 0, 1.5, H);
-  if (lanes) studioWaves(d, playing);
+  if (lanes) studioWaves(d, playing, since, pos);
   document.querySelectorAll("#sChans .sch").forEach((row) => {
     const i = +row.dataset.i;
     const b = row.querySelector(".lvl i");
