@@ -523,6 +523,19 @@ body = (bytes([0x67, 0x66, 0xC0]) + struct.pack("<I", 2 + len(ram)) + struct.pac
 (n,) = notes_of(run_hdr({0x40: 12500000}, body, 1.1))
 assert n[0] == "RF5C68.0.0" and abs(n[1] - 63.79) < 0.1 and abs(n[3] - 1.0) < 0.01, n
 
+# channel settings (pan): kept per channel as they change, a left-then-right write at
+# once counts once, only channels that play are reported
+from engines.vgmlog import Notes, lr_pan, vol_pan  # noqa: E402
+assert (lr_pan(1, 1), lr_pan(1, 0), lr_pan(0, 1), lr_pan(0, 0)) == (0, -1, 1, None)
+assert vol_pan(10, 30) == 0.5 and vol_pan(0, 0) is None
+nn = Notes()
+nn.set("X.0.0", "A", 0.0, 60, 100, "i", strike=True)
+nn.fx("X.0.0", 0.0, "pan", 0)
+nn.fx("X.0.0", 1.0, "pan", -1)
+nn.fx("X.0.0", 1.0002, "pan", 0)                 # the right side follows at once
+nn.fx("X.0.1", 0.5, "pan", 1)                    # never plays
+assert nn.result(2.0)["fx"] == {"pan": [[0, 0.0, 0]]}, nn.result(2.0)["fx"]
+
 # a tom: a tone whose pitch falls 12 % as it plays has no pitch of its own (a drum); a
 # steady tone, even one read an octave off in places, keeps its pitch
 from engines.vgmlog import pitch_glides  # noqa: E402

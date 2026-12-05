@@ -107,6 +107,17 @@ def key_of(freq: float) -> float:
     return 69 + 12 * math.log2(freq / 440.0) if freq > 0 else -1.0
 
 
+def lr_pan(left, right):
+    """A channel's output switches (left, right) as a pan: -1, 0, 1, or None (neither)."""
+    return (1 if right else None) if not left else (-1 if not right else 0)
+
+
+def vol_pan(left, right):
+    """A pan from left and right volumes: -1 .. 1, None when both are 0."""
+    left, right = abs(left), abs(right)
+    return round((right - left) / (left + right), 2) if left + right else None
+
+
 # instruments that are noise by name (any chip); "Periodic noise" is a tone (bass)
 UNPITCHED_PREFIXES = ("Noise", "White noise")
 
@@ -132,6 +143,7 @@ class Notes:
     def __init__(self):
         self.channels: list[dict] = []
         self.index: dict[str, int] = {}
+        self.fxs: dict = {}                 # (channel id, kind) -> [(t, value)]
         self.insts: list[dict] = []
         self.inst_ix: dict[str, int] = {}
         self.states: dict[int, list] = {}     # channel -> [(t, key or None, vel, inst, strike)]
@@ -144,6 +156,17 @@ class Notes:
             if name.startswith(UNPITCHED_PREFIXES):
                 self.insts[-1]["pitched"] = False
         return self.inst_ix[name]
+
+    def fx(self, cid: str, t: float, kind: str, value):
+        """A channel setting that shapes its sound but not its notes, as it changes:
+        "pan" (-1 left .. 1 right, None: neither side), "echo" (1 on, 0 off)."""
+        lst = self.fxs.setdefault((cid, kind), [])
+        if not lst or lst[-1][1] != value:
+            if lst and abs(lst[-1][0] - t) < 1e-3:
+                lst.pop()                       # set twice at once (left, then right): the last counts
+                if lst and lst[-1][1] == value:
+                    return
+            lst.append((round(t, 4), value))
 
     def unpitched(self, name: str):
         """An instrument with no pitch of its own (a drum, noise, a sample with no clear
@@ -270,8 +293,14 @@ class Notes:
         for ch, st in self.states.items():
             notes += self._notes(remap[ch], self._segments(st, seconds), ch in self.explicit)
         notes.sort(key=lambda n: (n[1], n[0]))
+        fx: dict = {}
+        for (cid, kind), lst in self.fxs.items():
+            if cid in self.index:                       # only channels that play
+                fx.setdefault(kind, []).extend([remap[self.index[cid]], t, v] for t, v in lst)
+        for lst in fx.values():
+            lst.sort(key=lambda x: (x[0], x[1]))
         return {"channels": [self.channels[i] for i in order], "notes": notes,
-                "instruments": self.insts, "seconds": seconds}
+                "instruments": self.insts, "seconds": seconds, "fx": fx}
 
 
 class SN76489:
@@ -285,6 +314,11 @@ class SN76489:
         self.period = [0x3FF, 0x3FF, 0x3FF, 0]
         self.att = [15, 15, 15, 15]
         self.latch = (0, 0)
+
+    def stereo(self, t: float, v: int):
+        """Game Gear stereo (VGM 0x4F dd): bits 0-3 right, 4-7 left, per channel."""
+        for ch in range(4):
+            self.n.fx(f"SN76496.{self.inst}.{ch}", t, "pan", lr_pan(v >> (ch + 4) & 1, v >> ch & 1))
 
     def write(self, t: float, v: int):
         if v & 0x80:
@@ -576,6 +610,7 @@ class OPN(FM):
     """The OPN family (YM2203, YM2608, YM2610, YM2612): channels 1-3 on port 0, 4-6 on
     port 1; key on in register 0x28 (channel, operators on); pitch from F-number and
     block (0xA4 latched, then 0xA0): f = fnum * fs / 2^(21-block), fs = clock / FS_DIV."""
+    STEREO = True                       # 0xB4+: bit 7 left, bit 6 right
     OPREG = {"dt": 0x30, "tl": 0x40, "ar": 0x50, "d1r": 0x60, "d2r": 0x70, "rr": 0x80, "ssg": 0x90}
     FS_DIV = 144                        # the FM sample rate is clock / FS_DIV
     PRESCALE = {}                       # register -> FS_DIV it sets (0x2D-0x2F)
@@ -635,6 +670,8 @@ class OPN(FM):
             o = a & 3
             if o < 3 and o + 3 * port < self.NCH:
                 self.changed(t, o + 3 * port)
+        elif 0xB4 <= a <= 0xB6 and a - 0xB4 + 3 * port < self.NCH and self.STEREO:
+            self.n.fx(self.cid(a - 0xB4 + 3 * port)[0], t, "pan", lr_pan(v & 0x80, v & 0x40))
 
 
 class AY:
@@ -941,6 +978,7 @@ class YM2612(OPN):
 class YM2203(OPN):
     """OPN (PC-88/98, arcade): three FM channels and an SSG (registers 0x00-0x0F)."""
     CHIP, NCH, FS_DIV = "YM2203", 3, 72
+    STEREO = False                      # mono: no left/right bits
     PRESCALE = {0x2D: 72, 0x2E: 36, 0x2F: 24}
     SSG_DIV = 2                         # the SSG runs at clock / SSG_DIV (AY terms)
 
@@ -969,6 +1007,7 @@ class YM2608(YM2203):
     """OPNA (PC-98): six FM channels, the SSG, six rhythm sounds from its ROM (port 0,
     0x10: key on bits 0-5, bit 7 = off; 0x11 total level, 0x18-0x1D each one's level)
     and a delta-T ADPCM channel (port 1, 0x00-0x0F)."""
+    STEREO = True
     CHIP, NCH, FS_DIV = "YM2608", 6, 144
     PRESCALE = {0x2D: 144, 0x2E: 72, 0x2F: 48}
     SSG_DIV = 4
@@ -1006,6 +1045,7 @@ class YM2610(YM2203):
     sample channels (port 1: 0x00 key on bits 0-5, bit 7 = off; 0x01 total level, 0x08-
     0x0D levels, 0x10-0x2D start and end in 256-byte units, 18.5 kHz) and ADPCM-B (port 0,
     0x10-0x1F)."""
+    STEREO = True
     CHIP, NCH, FS_DIV = "YM2610", 6, 144
     SSG_DIV = 4
 
@@ -1085,6 +1125,8 @@ class YM2151(FM):
             self.key_onoff(t, v & 7, bool(v & 0x78))
         elif 0x20 <= a <= 0x37 or 0x60 <= a <= 0x7F:
             self.changed(t, a & 7)
+        if 0x20 <= a <= 0x27:                         # bit 6 left, bit 7 right
+            self.n.fx(self.cid(a & 7)[0], t, "pan", lr_pan(v & 0x40, v & 0x80))
 
 
 OPL_OP = (0, 1, 2, 8, 9, 10, 16, 17, 18)     # channel -> its modulator's operator offset
@@ -1238,6 +1280,9 @@ class OPL(FM):
             self.changed(t, c)
         elif c is not None and (0x40 <= a <= 0x55 or 0xA0 <= a <= 0xC8):
             self.changed(t, lead)
+        if c is not None and 0xC0 <= a <= 0xC8 and self.NCH == 18 and not self.is_partner(c):
+            # OPL3 (in its own mode): bit 4 the left output (A), bit 5 the right (B)
+            self.n.fx(self.cid(c)[0], t, "pan", lr_pan(v & 0x10, v & 0x20) if self.reg[1][5] & 1 else 0)
 
     def _rhythm(self, t, v):
         if not v & 0x20:
@@ -1447,6 +1492,9 @@ class GBDMG:
         self.r[a] = v
         if a == 0x16 and not v & 0x80:       # power off
             self.on = [False] * 4
+        if a == 0x15:                        # NR51: bits 0-3 right, 4-7 left, per channel
+            for c in range(4):
+                self.n.fx(f"{self.CHIP}.{self.inst}.{c}", t, "pan", lr_pan(v >> (c + 4) & 1, v >> c & 1))
         c, k = divmod(a, 5)
         if c < 4 and a < 0x14:
             if k == 1:
@@ -1587,6 +1635,7 @@ class HuC6280:
             ch["ctrl"] = v
         elif a == 5:
             ch["bal"] = v
+            self.n.fx(f"{self.CHIP}.{self.inst}.{self.sel}", t, "pan", vol_pan(v >> 4, v & 15))
         elif a == 6:
             if not ch["ctrl"] & 0x40:
                 ch["wave"][ch["wi"]] = v & 31
@@ -2173,6 +2222,9 @@ class SegaPCM:
         elif not addr & 0x80 and reg in (2, 3, 7) and addr < 0x80:
             key, vel, inst, _ = self._state(ch)
             self.v.move(t, ch, key, vel, inst)
+        if not addr & 0x80 and reg in (2, 3):
+            self.v.n.fx(self.v._id(ch)[0], t, "pan",
+                        vol_pan(self.ram[8 * ch + 2] & 0x7F, self.ram[8 * ch + 3] & 0x7F))
 
     def tick(self, t):
         self.v.tick(t)
@@ -2240,6 +2292,8 @@ class RF5C68:
             self.regs[self.sel][reg] = v
             if self.v.playing[self.sel] and reg < 4:
                 self.v.move(t, self.sel, *self._state(self.sel))
+            if reg == 1:                                # pan: low nibble left, high right
+                self.v.n.fx(self.v._id(self.sel)[0], t, "pan", vol_pan(v & 15, v >> 4))
         elif reg == 7:
             self.on = bool(v & 0x80)
             if v & 0x40:
@@ -2338,6 +2392,9 @@ class QSound:
 
     def _write(self, t, reg, value):
         self.r[reg] = value
+        if 0x80 <= reg <= 0x8F:                 # pan: 0x110 left, 0x120 centre, 0x130 right
+            pan = max(0, min(32, (value & 0x3F) - 0x10))
+            self.v.n.fx(self.v._id(reg - 0x80)[0], t, "pan", round((pan - 16) / 16, 2))
         if reg >= 0x80:
             return
         v, k = reg >> 3, reg & 7
@@ -2490,6 +2547,8 @@ def analyse(path: Path, seconds: float, rom_dirs=()) -> dict | None:
                 r[0].write(t, a[0], a[1])
             else:
                 r[0].write(t, r[1], a[0], a[1])
+        elif op in (0x4F, 0x3F) and isinstance(route.get(0x50 if op == 0x4F else 0x30, (None,))[0], SN76489):
+            route[0x50 if op == 0x4F else 0x30][0].stereo(t, a[0])
         elif op == 0x80 and fm:
             fm.dac_sample(t, a[0])
         elif op == 0xE0 and fm:

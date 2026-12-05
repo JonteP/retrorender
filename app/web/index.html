@@ -192,6 +192,15 @@
   .studio .schans.compact .ghead { font-size: 10px; color: var(--muted); padding: 4px 8px 2px; border-bottom: 1px solid var(--line); }
   .studio .sch .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .studio .sch .nm small { color: var(--muted); }
+  /* channel settings: pan (a dot on a short line), echo (lit when on) */
+  .studio .sch .fx { display: flex; align-items: center; gap: 4px; flex: none; }
+  .studio .sch .pan { width: 16px; height: 8px; position: relative; }
+  .studio .sch .pan::before { content: ""; position: absolute; left: 0; right: 0; top: 3.5px; height: 1px; background: var(--line); }
+  .studio .sch .pan i { position: absolute; top: 2px; left: 6px; width: 4px; height: 4px; border-radius: 50%; background: var(--muted); }
+  .studio .sch .pan.off i { display: none; }
+  .studio .sch .echo { font-size: 9px; line-height: 1; color: var(--line); letter-spacing: -1px; }
+  .studio .sch .echo.on { color: var(--accent); }
+  .studio .schans.compact .sch .fx { display: none; }
   .studio .sch .lvl { width: 28px; height: 4px; background: var(--panel2); border-radius: 2px; overflow: hidden; flex: none; }
   .studio .sch .lvl i { display: block; height: 100%; width: 0; background: var(--accent); }
   .studio .sch button { padding: 1px 6px; font-size: 11px; min-width: 22px; }
@@ -620,6 +629,14 @@ function studioDraw() {
   if ($("#sEmpty")) $("#sEmpty").hidden = true;
   $("#sGrid").style.display = "";
   const lanes = studio.view === "lanes", focus = studio.sel.size > 0;
+  // channel settings over time, per channel: [[t, value], ...]
+  if (!d._fxc) {
+    d._fxc = {};
+    for (const kind of ["pan", "echo"]) {
+      d._fxc[kind] = d.channels.map(() => null);
+      for (const [c, t, v] of (d.fx && d.fx[kind]) || []) (d._fxc[kind][c] = d._fxc[kind][c] || []).push([t, v]);
+    }
+  }
   const avail = $("#sBody").clientHeight;
   // the lanes shown share the height (all channels, or the ones picked out)
   const shown = d.channels.map((c, i) => studioShown(i));
@@ -646,6 +663,8 @@ function studioDraw() {
       ${focus ? "" : `style="height:${studio.lanes[i].h}px"`} title="${esc(c.name + (tip ? "\n" + tip : ""))}">
       <span class="sw ${muted ? "off" : ""}" style="--c:hsl(${hue(i)},65%,60%)" title="Mute / unmute"></span>
       <span class="nm">${esc(c.name)} <small>${esc(label)}</small></span>
+      <span class="fx">${d._fxc && d._fxc.pan[i] ? '<span class="pan" title="Pan"><i></i></span>' : ""}${
+        d._fxc && d._fxc.echo[i] ? '<span class="echo" title="Echo">)))</span>' : ""}</span>
       <span class="lvl"><i></i></span>
       <button class="solo ${solo ? "on" : ""}" title="Solo: hear and show only this (and other soloed channels)">S</button></div>`;
   });
@@ -932,6 +951,17 @@ function studioFrame() {
     const i = +row.dataset.i;
     const b = row.querySelector(".lvl i");
     if (b) b.style.width = (studioMuted(d.channels[i]) ? 0 : (100 * level[i] / 127)) + "%";
+    // settings at the play position
+    const at = (lst) => { let lo = 0, hi = lst.length - 1, r = null; while (lo <= hi) { const m = (lo + hi) >> 1; if (lst[m][0] <= pos) { r = lst[m][1]; lo = m + 1; } else hi = m - 1; } return r; };
+    const pn = row.querySelector(".pan");
+    if (pn) {
+      const v = at(d._fxc.pan[i]);
+      pn.classList.toggle("off", v === null);
+      if (v !== null) pn.firstChild.style.left = (6 + 6 * v) + "px";
+      pn.title = v === null ? "Pan: off" : v === 0 ? "Pan: centre" : `Pan: ${v < 0 ? "left" : "right"} ${Math.round(Math.abs(v) * 100)}%`;
+    }
+    const ec = row.querySelector(".echo");
+    if (ec) ec.classList.toggle("on", !!at(d._fxc.echo[i]));
     // the instrument playing now, next to the channel's name
     const sm = row.querySelector(".nm small");
     if (sm && playing[i] >= 0 && sm.dataset.i !== String(playing[i])) {

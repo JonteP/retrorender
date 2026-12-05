@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from .vgmlog import Notes, PitchCache, _lin_level, key_of
+from .vgmlog import Notes, PitchCache, _lin_level, key_of, vol_pan
 
 CHIP = "S-DSP"
 CLOCK = 1024000                 # SPC700 clocks a second (the log's time unit)
@@ -175,6 +175,15 @@ class SDSP:
         for v in range(8):
             if (self.r[0x4C] >> v) & 1:
                 self.pending[v] = KON_DELAY
+            self._fx(0.0, v)
+
+    def _fx(self, t, v):
+        """The voice's pan (its left and right volumes) and whether it feeds the echo
+        (its EON bit, with the echo's own volume not 0)."""
+        cid = self._id(v)[0]
+        self.n.fx(cid, t, "pan", vol_pan(self._s8(self.r[v * 16]), self._s8(self.r[v * 16 + 1])))
+        echo = (self.r[0x4D] >> v) & 1 and (self.r[0x2C] or self.r[0x3C])
+        self.n.fx(cid, t, "echo", 1 if echo else 0)
 
     def _id(self, v):
         return f"{CHIP}.0.{v}", f"Voice {v + 1}"
@@ -326,6 +335,11 @@ class SDSP:
             for v in range(8):
                 if self.playing[v]:
                     self._show(t, v)
+        if a < 0x80 and (a & 15) in (0, 1):
+            self._fx(t, a >> 4)
+        elif a in (0x4D, 0x2C, 0x3C):
+            for v in range(8):
+                self._fx(t, v)
 
     def finish(self, t):
         self._start_due(t)

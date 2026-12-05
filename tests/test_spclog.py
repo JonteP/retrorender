@@ -189,6 +189,11 @@ d = analyse("", spc(regs={0x00: 0x7F, 0x02: A4 & 255, 0x03: A4 >> 8, 0x05: 0xFF,
 assert len(d["notes"]) == 1 and d["notes"][0][1] < 1e-3 and d["notes"][0][3] == 69, d["notes"]
 assert d["channels"][0]["id"] == "S-DSP.0.0"
 
+# settings: pan from the voice's volumes, echo from its EON bit (with the echo volume on)
+d = analyse(log(voice() + [(0.0, 0x4C, 1), (0.2, 0x00, 0x00), (0.3, 0x4D, 1), (0.3, 0x2C, 0x40)]), p, 0.5)
+assert d["fx"]["pan"] == [[0, 0.0, 0.0], [0, 0.2, 1.0]], d["fx"]
+assert d["fx"]["echo"] == [[0, 0.0, 0], [0, 0.3, 1]], d["fx"]
+
 assert mask(["S-DSP.0.0", "S-DSP.0.7", "bad"]) == 0x81
 
 # spc2wav (built from tools/spc2wav), if installed: its log and its audio agree
