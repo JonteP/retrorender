@@ -45,7 +45,7 @@ from policy import loop_lead, plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.43.0"
+VERSION = "0.44.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -124,6 +124,7 @@ def health() -> dict:
             "engines": [e.name for e in REG.engines],
             "missing": REG.missing,
             "online": {"enabled": JOSHW.enabled, "systems": JOSHW.active()},
+            "studio": STUDIO.status,
             "diagnostics": REG.diagnostics()}
 
 
@@ -175,6 +176,8 @@ JOSHW.on_import = lambda rel: (GAIN.enqueue_dir(rel)
 
 
 _STUDIO: dict = {}                      # (path, index, mtime, size, seconds) -> analysis
+from studiocache import StudioCache  # noqa: E402
+STUDIO = StudioCache(META.root if META.writable else None, VERSION)   # ... and on disk
 _STUDIO_LOCK = threading.Lock()
 _STUDIO_BUSY: dict = {}                 # key -> lock while it is being read
 
@@ -190,7 +193,10 @@ def _studio_cached(path: str, index: int, mtime: float, size: int, seconds: floa
             with _STUDIO_LOCK:
                 if key in _STUDIO:
                     return _STUDIO[key]
-            d = eng.analyse(Path(path), t, seconds)
+            d = STUDIO.get(*key)                    # made ahead of time (or played before)
+            if d is None:
+                d = eng.analyse(Path(path), t, seconds)
+                STUDIO.put(*key, d)
             with _STUDIO_LOCK:
                 if len(_STUDIO) >= 16:
                     _STUDIO.pop(next(iter(_STUDIO)))
@@ -200,6 +206,22 @@ def _studio_cached(path: str, index: int, mtime: float, size: int, seconds: floa
         with _STUDIO_LOCK:
             if _STUDIO_BUSY.get(key) is lock and not lock.locked():
                 _STUDIO_BUSY.pop(key, None)
+
+
+def _studio_jobs():
+    """Every track in the library whose engine can analyse it, for the studio prescan."""
+    for s in list(LIB.index.songs.values()):
+        p = LIBRARY / s.rel
+        try:
+            eng, t, st, _, _ = LIB.resolve(p, s.sub, {})
+        except Exception:                       # noqa: BLE001 - e.g. gone since the scan
+            continue
+        if getattr(eng, "analyse", None):
+            yield eng.name, str(p), t, round(plan(t, st).seconds, 2)
+
+
+LIB.after_scan.append(lambda: STUDIO.prescan(
+    CFG, _studio_jobs, int(CFG.get("studio", {}).get("prescan_workers", 4))))
 
 
 def _song_id(p: Path, sub: int) -> str:
