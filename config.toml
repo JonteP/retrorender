@@ -87,6 +87,12 @@ fade_s = 10
 default_s = 150
 
 # Subsonic API for Music Assistant's OpenSubsonic provider (and Subsonic apps)
+[studio]
+# The studio view's analyses are kept under <meta>/_cache/studio; after each library scan
+# the tracks without a current one are analysed in the background, by this many worker
+# processes at low priority (0: only when a track is played with the studio open).
+prescan_workers = 4
+
 [subsonic]
 enabled = true
 user = "musicassistant"
