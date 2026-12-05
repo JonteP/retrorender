@@ -7,6 +7,9 @@ GET /browse?path=<folder>               folders and playable files
 GET /info?path=<file>[&policy params]   subtracks, metadata and planned play time
 GET /render?path=<file>&sub=<n>[&fmt=wav|flac|mp3][&loops=&min_s=&max_s=&default_s=&fade_s=]
 GET /art/<album id>                     album cover (no login; for network players)
+GET /live?sid=<id>[&mute=<ids>][&pos=<s>&playing=0|1]  a stream started with &live=<id>
+                                        (studio view): change its mutes while it plays,
+                                        and say where the player is (the stream keeps pace)
 GET /m3u?path=<folder or file>          playlist of render URLs (for VLC etc.)
 GET /rescan                             re-index the library now
 GET /catalog                            catalog status: duplicates (identical files), game keys
@@ -24,10 +27,13 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -45,7 +51,7 @@ from policy import loop_lead, plan, settings_for, shape, skip_frames
 from subsonic import Subsonic
 from web import WebUI
 
-VERSION = "0.45.0"
+VERSION = "0.46.0"
 BUILD = {"commit": os.environ.get("RETRO_BUILD_COMMIT", "local")[:7],
          "date": os.environ.get("RETRO_BUILD_DATE", "")}
 
@@ -179,6 +185,9 @@ _STUDIO: dict = {}                      # (path, index, mtime, size, seconds) ->
 from studiocache import StudioCache  # noqa: E402
 STUDIO = StudioCache(META.root if META.writable else None, VERSION)   # ... and on disk
 _STUDIO_LOCK = threading.Lock()
+from live import Live  # noqa: E402
+LIVE = Live(Path(tempfile.gettempdir()) / "retrorender-live",
+            float(CFG.get("studio", {}).get("live_lead", 1.0)))
 _STUDIO_BUSY: dict = {}                 # key -> lock while it is being read
 
 
@@ -313,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.render(q)
             if route == "/studio":
                 return self.studio(q)
+            if route == "/live":
+                return self.live(q)
             if route.startswith("/art/"):
                 return self.art(route[5:])
             if route == "/m3u":
@@ -418,7 +429,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"engine": eng.name, "supported": False})
         return self._json(dict(d, engine=eng.name, supported=True))
 
+    def live(self, q):
+        """Mutes and/or the player's position for a live stream (see live.py)."""
+        mute = [m for m in q["mute"].split(",") if m] if "mute" in q else None
+        pos = float(q["pos"]) if "pos" in q else None
+        playing = q["playing"] not in ("0", "false") if "playing" in q else None
+        return self._json({"ok": LIVE.control(q.get("sid", ""), mute, pos, playing)})
+
+    def _peer_open(self) -> bool:
+        """False once the client has closed the connection (a paced stream waits long)."""
+        try:
+            r, _, _ = select.select([self.connection], [], [], 0)
+            return not r or self.connection.recv(1, socket.MSG_PEEK) != b""
+        except OSError:
+            return False
+
     def render(self, q, head: bool = False):
+        self._live = None
+        try:
+            return self._render(q, head)
+        finally:
+            if self._live:
+                LIVE.close(self._live)
+
+    def _render(self, q, head: bool):
         p = self._resolve(q["path"])
         eng, t, s, _, _ = LIB.resolve(p, int(q.get("sub", 0)), q)
         if "mute" in q:                         # channels muted in the studio view
@@ -436,6 +470,11 @@ class Handler(BaseHTTPRequestHandler):
             skip = 0
         frames = total - skip
         fmt = q.get("fmt", "wav")
+        if q.get("live") and fmt == "wav" and not head:
+            # live=<id> (studio view): mutes can change while it plays (GET /live)
+            self._live = LIVE.open(q["live"], eng, (t.extra or {}).get("mute"))
+            if self._live:
+                t = dataclasses.replace(t, extra=dict(t.extra or {}, mute_file=str(self._live.file)))
         title = (t.title or p.stem).encode("ascii", "replace").decode()
         if not head:
             # start the engine before any header goes out, so that a failure (missing BIOS,
@@ -510,6 +549,8 @@ class Handler(BaseHTTPRequestHandler):
         self._dlna_headers()
         self.end_headers()
         self.wfile.write(wav_header(frames, SAMPLE_RATE))
+        if self._live:
+            pcm = LIVE.pace(pcm, self._live, SAMPLE_RATE, self._peer_open)
         for c in pcm:
             self.wfile.write(c)
 

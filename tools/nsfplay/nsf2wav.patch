@@ -1,8 +1,16 @@
 diff --git a/contrib/nsf2wav.cpp b/contrib/nsf2wav.cpp
-index 3ce71fe..bd08b1d 100644
+index 3ce71fe..a4e5b83 100644
 --- a/contrib/nsf2wav.cpp
 +++ b/contrib/nsf2wav.cpp
-@@ -49,6 +49,8 @@ struct Nsf2WavOptions {
+@@ -11,6 +11,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ 
+ #if __has_include(<sysexits.h>)
+ #  include <sysexits.h>
+@@ -49,6 +50,8 @@ struct Nsf2WavOptions {
      double samplerate = xgm::DEFAULT_RATE;
      int track = 1;
      bool quiet = false;
@@ -11,7 +19,7 @@ index 3ce71fe..bd08b1d 100644
  };
  
  void Usage(FILE *output, int exit_code, const xgm::NSF &nsf) {
-@@ -96,19 +98,21 @@ Nsf2WavOptions ParseOptions(int *argc, char ***argv, const xgm::NSF &nsf) {
+@@ -96,19 +99,21 @@ Nsf2WavOptions ParseOptions(int *argc, char ***argv, const xgm::NSF &nsf) {
      };
      Nsf2WavOptions options(nsf);
      int ch = 0;
@@ -34,7 +42,7 @@ index 3ce71fe..bd08b1d 100644
              break;
          case 's':
              options.samplerate = std::stod(optarg);
-@@ -281,7 +285,8 @@ int main(int argc, char *argv[]) {
+@@ -281,7 +286,8 @@ int main(int argc, char *argv[]) {
          nsfe_i = i;
      }
  
@@ -44,7 +52,7 @@ index 3ce71fe..bd08b1d 100644
          options.length_ms = nsf.nsfe_entry[nsfe_i].time;
      } else if (nsf.time_in_ms >= 0) {
          options.length_ms = nsf.time_in_ms;
-@@ -293,7 +298,8 @@ int main(int argc, char *argv[]) {
+@@ -293,7 +299,8 @@ int main(int argc, char *argv[]) {
            options.length_ms);
      }
  
@@ -54,7 +62,7 @@ index 3ce71fe..bd08b1d 100644
          options.fade_ms = nsf.nsfe_entry[nsfe_i].fade;
      } else if (nsf.fade_in_ms >= 0) {
          options.fade_ms = nsf.fade_in_ms;
-@@ -317,6 +323,13 @@ int main(int argc, char *argv[]) {
+@@ -317,6 +324,13 @@ int main(int argc, char *argv[]) {
      config["MASTER_VOLUME"] = 256; /* default volume = 128 */
      config["APU2_OPTION5"] = 0; /* disable randomized noise phase at reset */
      config["APU2_OPTION7"] = 0; /* disable randomized tri phase at reset */
@@ -68,3 +76,28 @@ index 3ce71fe..bd08b1d 100644
  
      player.SetConfig(&config);
      if(!player.Load(&nsf)) {
+@@ -341,7 +355,24 @@ int main(int argc, char *argv[]) {
+     }
+     write_wav_header(f, frames, options);
+ 
++    /* retrorender: NSF2WAV_MASK_FILE holds a MASK, read again whenever it changes while
++       rendering (live muting from the studio view) */
++    const char *mask_file = getenv("NSF2WAV_MASK_FILE");
++    struct stat mask_st = {};
+     while(frames) {
++        struct stat st;
++        if (mask_file && !stat(mask_file, &st) && (st.st_mtim.tv_sec != mask_st.st_mtim.tv_sec
++                || st.st_mtim.tv_nsec != mask_st.st_mtim.tv_nsec || st.st_size != mask_st.st_size)) {
++            mask_st = st;
++            if (FILE *mf = fopen(mask_file, "rb")) {
++                char b[32] = {};
++                size_t n = fread(b, 1, sizeof(b) - 1, mf);
++                fclose(mf);
++                b[n] = 0;
++                config["MASK"] = (int)strtol(b, NULL, 0);
++                player.Notify(-1);
++            }
++        }
+         fc = std::min(frames, kFramesToBuffer);
+         player.Render(buf.get(), fc);
+         pack_frames(pac.get(), buf.get(), fc, options.channels);

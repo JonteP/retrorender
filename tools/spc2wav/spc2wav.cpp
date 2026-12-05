@@ -4,6 +4,8 @@
 //     --seconds=S   length to render (default 180)
 //     --rate=N      output sample rate (default 44100; the S-DSP's own rate is 32000)
 //     --mask=N      voices to mute (bit 0 = voice 1 ... bit 7 = voice 8)
+//     --mute-file=F a file holding such a mask, read again whenever it changes while
+//                   rendering (live muting from the studio view)
 //     --filter      the SNES's output filter (gme's "accuracy" mode for SPC)
 //     --log=FILE    no audio: write every S-DSP register write as "clock reg value"
 //                   (clock = SPC700 cycles, 1024000 a second) for the studio view
@@ -18,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <numeric>
+#include <sys/stat.h>
 #include <string>
 #include <vector>
 
@@ -134,21 +137,40 @@ static int log_writes(std::vector<char> const& data, double seconds, char const*
 	return 0;
 }
 
+// --mute-file: the mask in the file, or -1 while it is unchanged (or unreadable)
+static int poll_mask(char const* path)
+{
+	static struct stat last;
+	struct stat st;
+	if (!path || stat(path, &st)) return -1;
+	if (st.st_mtim.tv_sec == last.st_mtim.tv_sec && st.st_mtim.tv_nsec == last.st_mtim.tv_nsec
+	    && st.st_size == last.st_size) return -1;
+	last = st;
+	FILE* f = std::fopen(path, "rb");
+	if (!f) return -1;
+	char b[32] = {};
+	size_t n = std::fread(b, 1, sizeof b - 1, f);
+	std::fclose(f);
+	b[n] = 0;
+	return std::atoi(b) & 0xFF;
+}
+
 int main(int argc, char** argv)
 {
 	double seconds = 180; int rate = 44100, mask = 0; bool filter = false;
-	char const* logp = nullptr; std::vector<char const*> files;
+	char const* logp = nullptr; char const* mute_file = nullptr; std::vector<char const*> files;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a.rfind("--seconds=", 0) == 0) seconds = std::atof(a.c_str() + 10);
 		else if (a.rfind("--rate=", 0) == 0) rate = std::atoi(a.c_str() + 7);
 		else if (a.rfind("--mask=", 0) == 0) mask = std::atoi(a.c_str() + 7);
+		else if (a.rfind("--mute-file=", 0) == 0) mute_file = argv[i] + 12;
 		else if (a == "--filter") filter = true;
 		else if (a.rfind("--log=", 0) == 0) logp = argv[i] + 6;
 		else files.push_back(argv[i]);
 	}
 	if (files.size() != (logp ? 1u : 2u) || seconds <= 0 || rate < 8000) {
-		std::fprintf(stderr, "usage: spc2wav [--seconds=S] [--rate=N] [--mask=N] [--filter] in.spc out.wav|-\n"
+		std::fprintf(stderr, "usage: spc2wav [--seconds=S] [--rate=N] [--mask=N] [--mute-file=F] [--filter] in.spc out.wav|-\n"
 		                     "       spc2wav --log=FILE [--seconds=S] in.spc\n");
 		return 2;
 	}
@@ -184,6 +206,8 @@ int main(int argc, char** argv)
 	std::vector<short> res;
 	bool same = rate == Snes_Spc::sample_rate;
 	for (long left = frames; left > 0; ) {
+		int m = poll_mask(mute_file);
+		if (m >= 0) gme_mute_voices(emu, m);
 		if (gme_err_t err = gme_play(emu, 4096 * 2, buf)) { std::fprintf(stderr, "spc2wav: %s\n", err); break; }
 		if (same)
 			res.assign(buf, buf + 2 * 4096);

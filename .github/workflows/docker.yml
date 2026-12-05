@@ -56,6 +56,7 @@ jobs:
           python tests/test_spclog.py
           python tests/test_fmwave.py
           python tests/test_studiocache.py
+          python tests/test_live.py
       - name: Compile all modules
         run: python -m compileall -q app tests
 

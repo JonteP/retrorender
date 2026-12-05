@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
     psg = Path(tmp) / "psg.vgm"
     psg.write_bytes(vgm({0x0C: 3579545}))
     reg = Registry({"engines": {"vgm2wav_cli": "/bin/true"}})
-    reg.libvgm.cli, reg.libvgm.ffmpeg = "/bin/true", "/bin/true"
+    reg.libvgm.cli = "/bin/true"
     assert reg.for_path(psg) is reg.libvgm
     reg.libvgm.cli = None
     assert reg.for_path(psg) is reg.gme

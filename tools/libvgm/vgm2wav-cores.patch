@@ -1,18 +1,71 @@
+diff --git a/emu/cores/qsound_ctr.c b/emu/cores/qsound_ctr.c
+index 7849d94..cc9a6de 100644
+--- a/emu/cores/qsound_ctr.c
++++ b/emu/cores/qsound_ctr.c
+@@ -713,12 +713,12 @@ INLINE INT16 pcm_update(struct qsound_chip *chip, int voice_no, INT32 *echo_out)
+ 	struct qsound_voice *v = &chip->voice[voice_no];
+ 	INT32 new_phase;
+ 	INT16 output;
+-	
+-	if (chip->muteMask & (1<<voice_no))
+-		return 0;
++	// retrorender: a muted voice still runs (and is left out of the mix), so it is in
++	// step again when it is unmuted while playing
++	int muted = (chip->muteMask >> voice_no) & 1;
+ 	
+ 	// Read sample from rom and apply volume
+-	output = (v->volume * get_sample(chip, v->bank, v->addr))>>14;
++	output = muted ? 0 : (v->volume * get_sample(chip, v->bank, v->addr))>>14;
+ 	
+ 	*echo_out += (output * v->echo)<<2;
+ 	
+@@ -748,12 +748,6 @@ INLINE void adpcm_update(struct qsound_chip *chip, int voice_no, int nibble)
+ 	INT32 delta;
+ 	INT8 step;
+ 
+-	if (chip->muteMask & (1<<(16+voice_no)))
+-	{
+-		chip->voice_output[16+voice_no] = 0;
+-		return;
+-	}
+-
+ 	if(!nibble)
+ 	{
+ 		// Mute voice when it reaches the end address.
+@@ -854,6 +848,8 @@ static void state_normal_update(struct qsound_chip *chip)
+ 		
+ 		for(v=0; v<19; v++)
+ 		{
++			if (chip->muteMask & (1<<v))
++				continue;
+ 			UINT16 pan_index = chip->voice_pan[v]-0x110;
+ 			if(pan_index > 97)
+ 				pan_index = 97;
 diff --git a/vgm2wav.cpp b/vgm2wav.cpp
-index c143f76..102110c 100644
+index c143f76..4ab77e7 100644
 --- a/vgm2wav.cpp
 +++ b/vgm2wav.cpp
-@@ -61,6 +61,9 @@ STR2FCC(const char *str);
+@@ -10,6 +10,7 @@
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <sys/stat.h>
+ #include <string.h>
+ #ifdef _WIN32
+ #include <io.h>
+@@ -61,6 +62,11 @@ STR2FCC(const char *str);
  static void
  set_core(PlayerBase *player, UINT8 devId, UINT32 coreId);
  
 +static void
 +apply_cores(PlayerBase *player);
++static void
++poll_mute(PlayerBase *player);
 +
  static void
  dump_info(PlayerBase *player);
  
-@@ -306,6 +309,8 @@ int main(int argc, const char *argv[]) {
+@@ -306,6 +312,8 @@ int main(int argc, const char *argv[]) {
       */
      /* commented-out since NUKE uses a lot of CPU */
      // set_core(plrEngine,DEVID_YM2612,FCC_NUKE);
@@ -21,21 +74,94 @@ index c143f76..102110c 100644
  
      /* let's get some tags! just printing for now.
       * if we wanted to get *really* fancy we could add
-@@ -397,6 +402,79 @@ int main(int argc, const char *argv[]) {
+@@ -361,6 +369,7 @@ int main(int argc, const char *argv[]) {
+         /* default to BUFFER_LEN PCM frames unless we have under BUFFER_LEN remaining */
+         curFrames = (BUFFER_LEN > totalFrames ? totalFrames : BUFFER_LEN);
+ 
++        poll_mute(plrEngine);
+         player.Render(curFrames * ((bit_depth / 8) * 2),packed);
+ 
+         /* convert machine-native frames into little-endian bytes */
+@@ -397,6 +406,113 @@ int main(int argc, const char *argv[]) {
      return 0;
  }
  
-+static void apply_cores(PlayerBase *player) {
-+    static const struct { const char *name; UINT8 id; } devs[] = {
++static const struct { const char *name; UINT8 id; } devs[] = {
 +        {"SN76496", DEVID_SN76496}, {"YM2413", DEVID_YM2413}, {"YM2612", DEVID_YM2612},
-+        {"YM2151", DEVID_YM2151}, {"YM3812", DEVID_YM3812}, {"YMF262", DEVID_YMF262},
-+        {"GB_DMG", DEVID_GB_DMG}, {"NES_APU", DEVID_NES_APU}, {"YM2203", DEVID_YM2203},
-+        {"YM2608", DEVID_YM2608}, {"YM2610", DEVID_YM2610}, {"AY8910", DEVID_AY8910},
-+        {"YM3526", DEVID_YM3526}, {"Y8950", DEVID_Y8950}, {"HuC6280", DEVID_C6280},
-+        {"K051649", DEVID_K051649}, {"YMF278B", DEVID_YMF278B}, {"OKIM6295", DEVID_MSM6295},
-+        {"SegaPCM", DEVID_SEGAPCM}, {"RF5C68", DEVID_RF5C68}, {"RF5C164", DEVID_RF5C68},
-+        {"QSound", DEVID_QSOUND},
++    {"YM2151", DEVID_YM2151}, {"YM3812", DEVID_YM3812}, {"YMF262", DEVID_YMF262},
++    {"GB_DMG", DEVID_GB_DMG}, {"NES_APU", DEVID_NES_APU}, {"YM2203", DEVID_YM2203},
++    {"YM2608", DEVID_YM2608}, {"YM2610", DEVID_YM2610}, {"AY8910", DEVID_AY8910},
++    {"YM3526", DEVID_YM3526}, {"Y8950", DEVID_Y8950}, {"HuC6280", DEVID_C6280},
++    {"K051649", DEVID_K051649}, {"YMF278B", DEVID_YMF278B}, {"OKIM6295", DEVID_MSM6295},
++    {"SegaPCM", DEVID_SEGAPCM}, {"RF5C68", DEVID_RF5C68}, {"RF5C164", DEVID_RF5C68},
++    {"QSound", DEVID_QSOUND},
 +    };
++
++/* "SN76496.0=9,YM2612.0=64,YM2203.0=1/4": channel mute mask per chip and instance, and
++   after a slash one for its linked device (the OPN chips' SSG). Every device not named is
++   unmuted, so the same call can change the mutes while the song plays. */
++static void apply_mute(PlayerBase *player, const char *spec) {
++    UINT32 masks[sizeof(devs) / sizeof(devs[0])][2][2] = {};
++    char item[64];
++    while (spec && *spec) {
++        size_t n = strcspn(spec, ",\n");
++        if (n < sizeof(item)) {
++            memcpy(item, spec, n);
++            item[n] = '\0';
++            char *dot = strchr(item, '.');
++            char *eq = strchr(item, '=');
++            if (dot && eq && dot < eq) {
++                *dot = '\0';
++                *eq = '\0';
++                UINT8 inst = (UINT8)atoi(dot + 1);
++                char *rest;
++                UINT32 mask = (UINT32)strtoul(eq + 1, &rest, 0);
++                UINT32 mask2 = *rest == '/' ? (UINT32)strtoul(rest + 1, NULL, 0) : 0;
++                for (size_t d = 0; d < sizeof(devs) / sizeof(devs[0]); d++)
++                    if (!strcmp(item, devs[d].name) && inst < 2)
++                        for (size_t e = 0; e < sizeof(devs) / sizeof(devs[0]); e++)
++                            if (devs[e].id == devs[d].id) {  /* RF5C164 shares RF5C68's id */
++                                masks[e][inst][0] |= mask;
++                                masks[e][inst][1] |= mask2;
++                            }
++            }
++        }
++        spec += n;
++        while (*spec == ',' || *spec == '\n') spec++;
++    }
++    for (size_t d = 0; d < sizeof(devs) / sizeof(devs[0]); d++)
++        for (UINT8 inst = 0; inst < 2; inst++) {
++            PLR_MUTE_OPTS m;
++            UINT32 id = PLR_DEV_ID(devs[d].id, inst);
++            if (player->GetDeviceMuting(id, m)) continue;
++            if (m.chnMute[0] == masks[d][inst][0] && m.chnMute[1] == masks[d][inst][1]) continue;
++            m.chnMute[0] = masks[d][inst][0];
++            m.chnMute[1] = masks[d][inst][1];
++            player->SetDeviceMuting(id, m);
++            fprintf(stderr, "mute: %s #%u = 0x%X/0x%X\n", devs[d].name, inst, m.chnMute[0], m.chnMute[1]);
++        }
++}
++
++/* VGM2WAV_MUTE_FILE: a file holding a VGM2WAV_MUTE spec, read again whenever it changes
++   while rendering (live muting from the studio view) */
++static void poll_mute(PlayerBase *player) {
++    static const char *path = getenv("VGM2WAV_MUTE_FILE");
++    static struct stat last;
++    struct stat st;
++    if (!path || stat(path, &st)) return;
++    if (st.st_mtim.tv_sec == last.st_mtim.tv_sec && st.st_mtim.tv_nsec == last.st_mtim.tv_nsec
++        && st.st_size == last.st_size) return;
++    last = st;
++    char buf[1024];
++    FILE *f = fopen(path, "rb");
++    if (!f) return;
++    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
++    fclose(f);
++    buf[n] = '\0';
++    apply_mute(player, buf);
++}
++
++static void apply_cores(PlayerBase *player) {
 +    const char *env = getenv("VGM2WAV_CORES");
 +    char item[64];
 +    while (env && *env) {
@@ -64,38 +190,7 @@ index c143f76..102110c 100644
 +        env += n;
 +        if (*env == ',') env++;
 +    }
-+    /* VGM2WAV_MUTE="SN76496.0=9,YM2612.0=64,YM2203.0=1/4": channel mute mask per chip and
-+       instance, and after a slash one for its linked device (the OPN chips' SSG) */
-+    env = getenv("VGM2WAV_MUTE");
-+    while (env && *env) {
-+        size_t n = strcspn(env, ",");
-+        if (n < sizeof(item)) {
-+            memcpy(item, env, n);
-+            item[n] = '\0';
-+            char *dot = strchr(item, '.');
-+            char *eq = strchr(item, '=');
-+            if (dot && eq && dot < eq) {
-+                *dot = '\0';
-+                *eq = '\0';
-+                UINT8 inst = (UINT8)atoi(dot + 1);
-+                char *rest;
-+                UINT32 mask = (UINT32)strtoul(eq + 1, &rest, 0);
-+                UINT32 mask2 = *rest == '/' ? (UINT32)strtoul(rest + 1, NULL, 0) : 0;
-+                for (size_t d = 0; d < sizeof(devs) / sizeof(devs[0]); d++) {
-+                    if (strcmp(item, devs[d].name)) continue;
-+                    PLR_DEV_OPTS devOpts;
-+                    UINT32 id = PLR_DEV_ID(devs[d].id, inst);
-+                    if (player->GetDeviceOptions(id, devOpts)) continue;
-+                    devOpts.muteOpts.chnMute[0] = mask;
-+                    devOpts.muteOpts.chnMute[1] = mask2;
-+                    player->SetDeviceOptions(id, devOpts);
-+                    fprintf(stderr, "mute: %s #%u = 0x%X/0x%X\n", devs[d].name, inst, mask, mask2);
-+                }
-+            }
-+        }
-+        env += n;
-+        if (*env == ',') env++;
-+    }
++    apply_mute(player, getenv("VGM2WAV_MUTE"));
 +}
 +
  static void set_core(PlayerBase *player, UINT8 devId, UINT32 coreId) {

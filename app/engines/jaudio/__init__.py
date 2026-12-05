@@ -306,8 +306,12 @@ class JAudioEngine(Engine):
         return notes(data, version=version, seconds=seconds, bankset=banks,
                      held_mute=self._held_mute(path, track.index))
 
+    def mute_spec(self, ids) -> str:
+        return ",".join(str(i) for i in ids or [])
+
     def render(self, path: Path, track: TrackInfo, frames: int) -> Iterator[bytes]:
         import numpy as np
+        from ..base import MuteFile
         from .render import stream
         banks, version = self._banks(path)
         data = next((d for i, _, d in self._sequences(path) if i == track.index), None)
@@ -315,9 +319,14 @@ class JAudioEngine(Engine):
             raise EngineError(f"sequence {track.index} not found in {path.name}")
         left = frames
         start = float((track.extra or {}).get("start_s", 0.0))
+        # muted tracks: a list the stream reads at each note, changed in place while playing
+        held = list(self._mute(path, track))
+        live = MuteFile((track.extra or {}).get("mute_file"))
         for chunk in stream(data, banks, self.sample_rate, start + frames / self.sample_rate + 0.05,
                             fx_send=self.fx_send, version=version,
-                            held_mute=self._mute(path, track), start_s=start):
+                            held_mute=held, start_s=start):
+            if (m := live.changed()) is not None:
+                held[:] = m
             pcm = (np.clip(chunk, -1, 1) * 32767).astype("<i2")[:left]
             left -= len(pcm)
             yield pcm.tobytes()
