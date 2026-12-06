@@ -680,10 +680,11 @@ function studioDraw() {
   if (!d._first) {
     d._first = d.channels.map((c, i) => { const n = d.notes.find((x) => x[0] === i); return n ? n[5] : -1; });
     d._last = d.channels.map(() => null);
+    d._age = d.channels.map(() => 0);
   }
   const shapes = lanes && d.instruments.some((x) => x.wave || x.env || x.frames);
-  // (a width dragged by hand stays; else about two lane heights)
-  const wvw = store.get("studio:wvw", 0) || Math.round(Math.max(44, Math.min(160, studio.laneH * 1.8)));
+  // (a width dragged by hand stays; else a fixed one, whatever the lane height)
+  const wvw = store.get("studio:wvw", 0) || 64;
   $("#sGrid").style.setProperty("--wvw", shapes ? wvw + "px" : "0px");
   // (not hidden: the grid's columns would shift, the notes falling into this one)
   $(".swaves").classList.toggle("none", !shapes);
@@ -768,11 +769,12 @@ function studioWaves(d, playing, since, pos) {
   g.clearRect(0, 0, W, H);
   (studio.lanes || []).forEach((r, i) => {
     if (!r) return;
-    if (playing[i] >= 0) d._last[i] = playing[i];        // between notes: the last one
+    // between notes: the last one, as it was when it ended (not its attack again)
+    if (playing[i] >= 0) { d._last[i] = playing[i]; d._age[i] = pos - since[i]; }
     const k = d._last[i] != null ? d._last[i] : d._first[i];
     const pad = Math.max(3, r.h * 0.15);
     if (k != null && k >= 0) studioWave(g, d.instruments[k], i, 6, r.top + pad, W - 12, r.h - 2 * pad,
-                                        playing[i] >= 0 ? pos - since[i] : 0);
+                                        d._last[i] != null ? d._age[i] : 0);
   });
 }
 // show only channel i, or (add) toggle it among the ones shown; the last one taken away,
