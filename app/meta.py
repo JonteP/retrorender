@@ -11,15 +11,38 @@ An existing file that was edited by hand is NEVER overwritten. Delete it, or cal
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
+import os
 import re
+import threading
 import tomllib
 from dataclasses import replace
 
 from txtp import base_and_options, describe_options
 from datetime import date, datetime
 from pathlib import Path
+
+
+# Writes to /meta come from the web API and from background scans at the same time: each
+# read-change-write is done under one lock, and a file is written whole under its own
+# temporary name before it replaces the old one.
+_WLOCK = threading.RLock()
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def run(*a, **k):
+        with _WLOCK:
+            return fn(*a, **k)
+    return run
+
+
+def _write(p: Path, text: str):
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(text, "utf-8")
+    tmp.replace(p)
 
 log = logging.getLogger("meta")
 
@@ -409,6 +432,7 @@ class MetaStore:
             self._cache.pop(str(p), None)
         return dest
 
+    @_locked
     def delete(self, album_key: str) -> bool:
         p = self.path_for(album_key)
         if p and p.is_file():
@@ -422,6 +446,7 @@ class MetaStore:
         return False
 
     # --- generation ---------------------------------------------------------------
+    @_locked
     def generate(self, album_key: str, album_dir: Path, items: list, platform: str = "") -> str:
         """items: list of (Path, TrackInfo, n_subtracks). Only writes if the file is missing.
         Title priority: user titles.toml > built-in title map > tags > sidecars > file name."""
@@ -552,13 +577,12 @@ class MetaStore:
         p = self.path_for(album_key)
         if self.writable and p and not p.exists():
             p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(text, "utf-8")
-            tmp.replace(p)
+            _write(p, text)
             log.info("generated %s", p)
         return text
 
     # --- single edits from the web UI ----------------------------------------------------
+    @_locked
     def set_user_title(self, album_key: str, name: str, title: str):
         """Sets one title in the album's titles.toml (kept across regeneration). name = the
         internal file name without extension, or 'name#<subtune>' inside one file."""
@@ -575,15 +599,14 @@ class MetaStore:
             text = text.rstrip("\n") + "\n" + line + "\n"
         tomllib.loads(text)                         # never write a broken file
         tp.parent.mkdir(parents=True, exist_ok=True)
-        tmp = tp.with_suffix(".tmp")
-        tmp.write_text(text, "utf-8")
-        tmp.replace(tp)
+        _write(tp, text)
 
     def set_track_title(self, album_key: str, filename: str, sub: int, n_sub: int,
                         title: str) -> bool:
         """Sets one track's title in album.toml (see set_track_values)."""
         return self.set_track_values(album_key, [(filename, sub, n_sub, {"title": title})])
 
+    @_locked
     def set_track_values(self, album_key: str, items: list, edited: bool = False) -> bool:
         """Sets keys of [[track]] entries in album.toml and leaves everything else as it is:
         items = [(file name, sub, n_sub, {key: value})]. A missing entry is added. An
@@ -632,12 +655,11 @@ class MetaStore:
             first, _, rest = text.partition("\n")
             text = f"{_MARK} {ver} {_sha(rest)}\n" + rest
         tomllib.loads(text.partition("\n")[2])
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(text, "utf-8")
-        tmp.replace(p)
+        _write(p, text)
         self._cache.pop(str(p), None)
         return True
 
+    @_locked
     def set_album_values(self, album_key: str, values: dict) -> bool:
         """Sets (or with None removes) keys of the [album] table in album.toml and leaves
         everything else as it is. The file then counts as edited by hand."""
@@ -667,9 +689,7 @@ class MetaStore:
                 b += 1
         text = "\n".join(lines)
         tomllib.loads(text.partition("\n")[2] if text.startswith(_MARK) else text)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(text, "utf-8")
-        tmp.replace(p)
+        _write(p, text)
         self._cache.pop(str(p), None)
         return True
 
