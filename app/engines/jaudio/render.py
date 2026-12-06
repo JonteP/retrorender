@@ -543,6 +543,10 @@ def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
         nsub = min(per_chunk, (total - pos + sub - 1) // sub)
         fast = pos + nsub * sub <= skip_n               # wholly before the start: no sound
         buf = None if fast else np.zeros((4, nsub * sub), np.float32)
+        # a track muted while it plays (held_mute changed between chunks) lets go of its notes
+        for v in voices:
+            if not v.released and _muted(v.track, mute, held_mute):
+                v.release()
         for s in range(nsub):
             t = (pos + s * sub) / rate
             while ei < len(events) and events[ei].time <= t:
@@ -554,7 +558,8 @@ def stream(data: bytes, bankset, rate: int, seconds: float, fx_send=0.35,
                 if e.kind == "prog":
                     prog[e.track] = e.a
                     continue
-                if _muted(e.track, mute, held_mute):
+                # a muted track starts no notes; its note-offs still go through
+                if e.kind in ("gate", "on") and _muted(e.track, mute, held_mute):
                     continue
                 bank, prg = prog.get(e.track, (0, 0xF0))
                 if e.kind in ("gate", "on"):
